@@ -22,6 +22,7 @@ var appIcon []byte
 func init() {
 	application.RegisterEvent[core.AppState]("state:changed")
 	application.RegisterEvent[[]core.LogEntry]("logs:batch")
+	application.RegisterEvent[core.DownloadProgress]("update:progress")
 }
 
 func main() {
@@ -68,10 +69,11 @@ func main() {
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            "YuanYuanFRP",
-		Width:            1180,
-		Height:           760,
-		MinWidth:         960,
-		MinHeight:        640,
+		Width:            1000,
+		Height:           640,
+		MinWidth:         840,
+		MinHeight:        560,
+		Frameless:        true,
 		Hidden:           true,
 		BackgroundColour: application.NewRGB(14, 17, 26),
 		URL:              "/",

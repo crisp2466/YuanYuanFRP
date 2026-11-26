@@ -18,3 +18,8 @@ export const LogsBatch = "logs:batch";
  */
 export const StateChanged = "state:changed";
 
+/**
+ * Name of the custom event "update:progress".
+ */
+export const UpdateProgress = "update:progress";
+

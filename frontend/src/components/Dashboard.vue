@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from "vue";
-import { NButton, NTag } from "naive-ui";
+import { NButton, NTag, NProgress } from "naive-ui";
 import { Play, Square, RotateCcw, Download } from "lucide-vue-next";
 import { useStore } from "../store";
 import { t } from "../i18n";
@@ -96,10 +96,22 @@ function statusTagType(status: string) {
           <div class="stat-label">{{ t("dashboard.notInstalled") }}</div>
           <div class="stat-value">{{ state.appState.runtime.latestVersion || "—" }}</div>
         </div>
-        <n-button type="primary" :loading="state.busy" @click="store.installUpdate">
+        <n-button v-if="!state.download?.active" type="primary" :loading="state.busy" @click="store.installUpdate">
           <template #icon><Download :size="16" /></template>
           {{ t("dashboard.installNow") }}
         </n-button>
+      </div>
+      <div v-if="state.download?.active" class="download-progress" style="margin-top: 12px">
+        <div class="download-progress-label">
+          <span>{{ t("settings.downloading") }}</span>
+          <span class="download-progress-pct">{{ state.download.percent }}%</span>
+        </div>
+        <n-progress
+          type="line"
+          :percentage="state.download.percent"
+          :indicator-placement="'inside'"
+          :height="14"
+        />
       </div>
     </div>
 

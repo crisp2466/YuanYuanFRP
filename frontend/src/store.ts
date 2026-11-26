@@ -21,6 +21,7 @@ const state = reactive({
   proxyIsNew: false,
   proxyProfileId: "",
   busy: false,
+  download: null as api.DownloadProgress | null,
 });
 
 const activeProfile = computed(() => {
@@ -71,6 +72,9 @@ async function init() {
     applyTheme();
   });
   api.onLogsBatch((batch) => appendLogs(batch));
+  api.onUpdateProgress((progress) => {
+    state.download = progress;
+  });
 }
 
 function setView(view: View) {

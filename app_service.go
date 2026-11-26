@@ -29,6 +29,7 @@ type AppService struct {
 	mu      sync.Mutex
 	runtime core.RuntimeInfo
 	ctx     context.Context
+	installing bool
 }
 
 // NewAppService prepares dependencies. Call Bind before app.Run.
@@ -67,6 +68,13 @@ func (s *AppService) Bind(app *application.App, window *application.WebviewWindo
 	s.window = window
 	s.runner.SetApp(app)
 	s.logs.SetApp(app)
+	// Wire frpc download progress and mirror selection.
+	s.updater.SetSource(s.store.Settings().FrpcSource)
+	s.updater.SetProgressCallback(func(p core.DownloadProgress) {
+		if s.app != nil {
+			s.app.Event.Emit("update:progress", p)
+		}
+	})
 }
 
 // SetApp is used by LogHub/Runner indirectly; kept for completeness.
@@ -219,6 +227,7 @@ func (s *AppService) UpdateSettings(settings core.Settings) error {
 	if err := s.store.UpdateSettings(settings); err != nil {
 		return err
 	}
+	s.updater.SetSource(settings.FrpcSource)
 	if err := s.applyAutoStart(settings); err != nil {
 		return err
 	}
@@ -239,15 +248,34 @@ func (s *AppService) CheckForUpdate() (core.RuntimeInfo, error) {
 	return info, nil
 }
 
-// InstallUpdate replaces frpc with the latest release.
+// InstallUpdate replaces frpc with the latest release. The download runs in
+// the background; progress is streamed via the update:progress event and the
+// final state is pushed through state:changed.
 func (s *AppService) InstallUpdate() error {
 	if s.runner.Status() == core.StatusRunning {
 		return errors.New("请先停止 frpc 再更新")
 	}
-	if err := s.updater.InstallLatest(context.Background()); err != nil {
-		return err
+	s.mu.Lock()
+	if s.installing {
+		s.mu.Unlock()
+		return nil
 	}
-	return s.refreshRuntime()
+	s.installing = true
+	s.mu.Unlock()
+
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.installing = false
+			s.mu.Unlock()
+		}()
+		if err := s.updater.InstallLatest(context.Background()); err != nil {
+			// Progress event already carries the error; also surface via state.
+			_ = err
+		}
+		_ = s.refreshRuntime()
+	}()
+	return nil
 }
 
 // HideWindow hides the main window.

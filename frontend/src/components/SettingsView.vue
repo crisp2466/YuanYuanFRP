@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
-import { NCard, NForm, NFormItem, NSelect, NSwitch, NButton } from "naive-ui";
+import { ref, watch, computed } from "vue";
+import { NCard, NForm, NFormItem, NSelect, NSwitch, NButton, NProgress } from "naive-ui";
 import { RefreshCw, Download } from "lucide-vue-next";
 import { useStore } from "../store";
 import { t } from "../i18n";
@@ -41,6 +41,20 @@ const languageOptions = [
   { label: "简体中文", value: "zh-CN" },
   { label: "English", value: "en" },
 ];
+
+const sourceOptions = [
+  { label: t("settings.source.ghproxy"), value: "ghproxy" },
+  { label: t("settings.source.github"), value: "github" },
+];
+
+const downloadStageLabel = computed(() => {
+  const d = state.download;
+  if (!d || !d.active) return "";
+  if (d.stage === "downloading") return t("settings.downloading");
+  if (d.stage === "verifying") return t("settings.downloadVerifying");
+  if (d.stage === "extracting") return t("settings.downloadExtracting");
+  return "";
+});
 
 function save() {
   if (form.value) store.updateSettings(form.value);
@@ -89,6 +103,10 @@ function save() {
 
     <n-card :title="t('settings.update')" size="small" :bordered="false" class="settings-card">
       <div class="settings-row">
+        <div class="settings-row-label">{{ t("settings.source") }}</div>
+        <n-select v-model:value="form!.frpcSource" :options="sourceOptions" size="small" style="width: 200px" />
+      </div>
+      <div class="settings-row">
         <div class="settings-row-label">{{ t("settings.autoUpdate") }}</div>
         <n-switch v-model:value="form!.autoUpdate" />
       </div>
@@ -119,6 +137,20 @@ function save() {
             {{ t("settings.installUpdate") }}
           </n-button>
         </div>
+      </div>
+      <div v-if="state.download && (state.download.active || state.download.stage === 'error')" class="download-progress">
+        <div class="download-progress-label">
+          <span>{{ downloadStageLabel || (state.download.stage === "error" ? t("settings.downloadError") : "") }}</span>
+          <span class="download-progress-pct">{{ state.download.percent }}%</span>
+        </div>
+        <n-progress
+          type="line"
+          :percentage="state.download.percent"
+          :status="state.download.stage === 'error' ? 'error' : 'default'"
+          :indicator-placement="'inside'"
+          :height="16"
+        />
+        <div v-if="state.download.stage === 'error'" class="download-error">{{ state.download.error }}</div>
       </div>
     </n-card>
 

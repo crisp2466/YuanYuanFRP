@@ -9,6 +9,7 @@ export type AppState = core.AppState;
 export type RuntimeInfo = core.RuntimeInfo;
 export type LogEntry = core.LogEntry;
 export type ValidationIssue = core.ValidationIssue;
+export type DownloadProgress = core.DownloadProgress;
 
 export type Unsubscribe = () => void;
 
@@ -128,6 +129,13 @@ export function onLogsBatch(cb: (logs: LogEntry[]) => void): Unsubscribe {
   });
 }
 
+export function onUpdateProgress(cb: (progress: DownloadProgress) => void): Unsubscribe {
+  if (!isWails) return () => {};
+  return Events.On("update:progress", (event) => {
+    if (event.data) cb(event.data as DownloadProgress);
+  });
+}
+
 // Browser preview only. Production always uses the real Wails API above.
 const mockStateValue: AppState = {
   profiles: [
@@ -168,6 +176,7 @@ const mockStateValue: AppState = {
     autoConnect: false,
     autoUpdate: true,
     startMinimized: false,
+    frpcSource: "ghproxy",
   },
   runtime: {
     installed: false,

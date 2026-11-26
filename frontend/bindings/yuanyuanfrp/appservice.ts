@@ -81,7 +81,9 @@ export function HideWindow(): $CancellablePromise<void> {
 }
 
 /**
- * InstallUpdate replaces frpc with the latest release.
+ * InstallUpdate replaces frpc with the latest release. The download runs in
+ * the background; progress is streamed via the update:progress event and the
+ * final state is pushed through state:changed.
  */
 export function InstallUpdate(): $CancellablePromise<void> {
     return $Call.ByID(3729456840);

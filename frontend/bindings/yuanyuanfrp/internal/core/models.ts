@@ -14,6 +14,22 @@ export interface AppState {
 }
 
 /**
+ * DownloadProgress reports the live frpc download/install progress.
+ */
+export interface DownloadProgress {
+    "active": boolean;
+
+    /**
+     * downloading / verifying / extracting / done / error
+     */
+    "stage": string;
+    "percent": number;
+    "downloaded": number;
+    "total": number;
+    "error": string;
+}
+
+/**
  * LogEntry is one structured frpc output line.
  */
 export interface LogEntry {
@@ -89,6 +105,7 @@ export interface Settings {
     "autoConnect": boolean;
     "autoUpdate": boolean;
     "startMinimized": boolean;
+    "frpcSource": string;
 }
 
 /**

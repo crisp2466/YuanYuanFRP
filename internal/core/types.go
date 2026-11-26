@@ -49,6 +49,7 @@ type Settings struct {
 	AutoConnect    bool   `json:"autoConnect"`
 	AutoUpdate     bool   `json:"autoUpdate"`
 	StartMinimized bool   `json:"startMinimized"`
+	FrpcSource     string `json:"frpcSource"`
 }
 
 // RuntimeInfo reports the managed frpc binary state.
@@ -60,6 +61,16 @@ type RuntimeInfo struct {
 	UpdateAvailable bool   `json:"updateAvailable"`
 	PID             int    `json:"pid"`
 	StartedAt       string `json:"startedAt"`
+}
+
+// DownloadProgress reports the live frpc download/install progress.
+type DownloadProgress struct {
+	Active      bool   `json:"active"`
+	Stage       string `json:"stage"` // downloading / verifying / extracting / done / error
+	Percent     int    `json:"percent"`
+	Downloaded  int64  `json:"downloaded"`
+	Total       int64  `json:"total"`
+	Error       string `json:"error"`
 }
 
 // AppState is the single snapshot the UI renders from.
@@ -96,15 +107,22 @@ const (
 	StatusInstalling = "installing"
 )
 
+// FrpcSource values for the frpc download mirror.
+const (
+	FrpcSourceGithub  = "github"
+	FrpcSourceGhproxy = "ghproxy"
+)
+
 // DefaultSettings returns sensible first-run preferences.
 func DefaultSettings() Settings {
 	return Settings{
 		Language:       "zh-CN",
-		Theme:          "system",
+		Theme:          "dark",
 		CloseToTray:    true,
 		AutoStart:      false,
 		AutoConnect:    false,
 		AutoUpdate:     true,
 		StartMinimized: false,
+		FrpcSource:     FrpcSourceGhproxy,
 	}
 }

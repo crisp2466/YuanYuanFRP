@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
 import { NConfigProvider, NMessageProvider, darkTheme, type GlobalThemeOverrides } from "naive-ui";
+import TitleBar from "./components/TitleBar.vue";
 import Sidebar from "./components/Sidebar.vue";
 import Dashboard from "./components/Dashboard.vue";
 import Tunnels from "./components/Tunnels.vue";
@@ -54,19 +55,22 @@ const topbarTitle = computed(() => {
 <template>
   <n-config-provider :theme="isDark ? darkTheme : null" :theme-overrides="themeOverrides">
     <n-message-provider>
-      <div class="layout">
-        <Sidebar />
-        <main class="main">
-          <header class="topbar">
-            <div class="topbar-title">{{ topbarTitle }}</div>
-          </header>
-          <section class="content">
-            <Dashboard v-if="state.view === 'dashboard'" />
-            <Tunnels v-else-if="state.view === 'tunnels'" />
-            <LogsView v-else-if="state.view === 'logs'" />
-            <SettingsView v-else-if="state.view === 'settings'" />
-          </section>
-        </main>
+      <div class="app-shell">
+        <TitleBar />
+        <div class="layout">
+          <Sidebar />
+          <main class="main">
+            <header class="topbar">
+              <div class="topbar-title">{{ topbarTitle }}</div>
+            </header>
+            <section class="content">
+              <Dashboard v-if="state.view === 'dashboard'" />
+              <Tunnels v-else-if="state.view === 'tunnels'" />
+              <LogsView v-else-if="state.view === 'logs'" />
+              <SettingsView v-else-if="state.view === 'settings'" />
+            </section>
+          </main>
+        </div>
       </div>
       <ProfileModal
         :open="state.profileModalOpen"

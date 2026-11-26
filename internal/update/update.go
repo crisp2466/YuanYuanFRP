@@ -27,16 +27,63 @@ import (
 
 const repoAPI = "https://api.github.com/repos/fatedier/frp/releases/latest"
 
+// ghproxy prefixes rewrite a GitHub asset URL to a China-friendly mirror.
+// Ordered by preference; the manager tries each in turn on failure.
+var ghproxyPrefixes = []string{
+	"https://gh-proxy.com/",
+	"https://ghproxy.net/",
+}
+
+// ProgressFunc receives download progress updates.
+type ProgressFunc func(core.DownloadProgress)
+
 // Manager knows where frpc lives and how to fetch/verify releases.
 type Manager struct {
-	dir    string
-	mu     sync.Mutex
-	latest string
+	dir      string
+	mu       sync.Mutex
+	latest   string
+	source   string
+	progress ProgressFunc
 }
 
 // NewManager points at dir/frpc.
 func NewManager(dir string) *Manager {
-	return &Manager{dir: filepath.Join(dir, "frpc")}
+	return &Manager{dir: filepath.Join(dir, "frpc"), source: core.FrpcSourceGhproxy}
+}
+
+// SetSource switches the download mirror. Empty defaults to ghproxy.
+func (m *Manager) SetSource(source string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch source {
+	case core.FrpcSourceGithub:
+		m.source = core.FrpcSourceGithub
+	default:
+		m.source = core.FrpcSourceGhproxy
+	}
+}
+
+// Source returns the current mirror.
+func (m *Manager) Source() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.source
+}
+
+// SetProgressCallback registers a callback invoked during download/install.
+func (m *Manager) SetProgressCallback(fn ProgressFunc) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.progress = fn
+}
+
+func (m *Manager) emitProgress(p core.DownloadProgress) {
+	m.mu.Lock()
+	fn := m.progress
+	m.mu.Unlock()
+	if fn != nil {
+		fn(p)
+	}
 }
 
 // BinaryPath returns the managed frpc path.
@@ -99,56 +146,105 @@ func (m *Manager) Check(ctx context.Context) (core.RuntimeInfo, error) {
 
 // InstallLatest downloads, verifies and replaces frpc.
 func (m *Manager) InstallLatest(ctx context.Context) error {
+	m.emitProgress(core.DownloadProgress{Active: true, Stage: "downloading", Percent: 0})
+
 	release, err := fetchRelease(ctx)
 	if err != nil {
+		m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 		return err
 	}
 	version := trimV(release.TagName)
 	asset := chooseAsset(release, version)
 	if asset == nil {
-		return fmt.Errorf("未找到适合 %s/%s 的 frpc 发行包", runtime.GOOS, runtime.GOARCH)
+		err := fmt.Errorf("未找到适合 %s/%s 的 frpc 发行包", runtime.GOOS, runtime.GOARCH)
+		m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
+		return err
 	}
 
 	tmp, err := os.MkdirTemp("", "yuanyuanfrp-update-*")
 	if err != nil {
+		m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 		return err
 	}
 	defer os.RemoveAll(tmp)
 
 	archivePath := filepath.Join(tmp, asset.Name)
-	if err := download(ctx, asset.BrowserDownloadURL, archivePath); err != nil {
+	if err := m.downloadWithFallback(ctx, asset.BrowserDownloadURL, archivePath); err != nil {
+		m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 		return fmt.Errorf("下载 frpc 失败: %w", err)
 	}
 
+	m.emitProgress(core.DownloadProgress{Active: true, Stage: "verifying", Percent: 100})
 	if checksumAsset := findAsset(release, "frp_sha256_checksums.txt"); checksumAsset != nil {
-		if err := verifyChecksum(ctx, checksumAsset.BrowserDownloadURL, asset.Name, archivePath); err != nil {
+		if err := m.verifyChecksum(ctx, checksumAsset.BrowserDownloadURL, asset.Name, archivePath); err != nil {
+			m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 			return err
 		}
 	}
 
+	m.emitProgress(core.DownloadProgress{Active: true, Stage: "extracting", Percent: 100})
 	extracted := filepath.Join(tmp, "frpc-bin")
 	if err := extractFrpc(archivePath, asset.Name, extracted); err != nil {
+		m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 		return fmt.Errorf("解压 frpc 失败: %w", err)
 	}
 
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 		return err
 	}
 	dest := m.BinaryPath()
 	if _, err := os.Stat(dest); err == nil {
 		if err := os.Remove(dest); err != nil {
+			m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 			return fmt.Errorf("替换旧 frpc 失败，请先停止运行: %w", err)
 		}
 	}
 	if err := os.Rename(extracted, dest); err != nil {
+		m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 		return err
 	}
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(dest, 0o755); err != nil {
+			m.emitProgress(core.DownloadProgress{Active: false, Stage: "error", Error: err.Error()})
 			return err
 		}
 	}
+	m.emitProgress(core.DownloadProgress{Active: false, Stage: "done", Percent: 100})
 	return nil
+}
+
+// mirrorURL rewrites a GitHub asset URL when the ghproxy mirror is active.
+func (m *Manager) mirrorURL(url string) string {
+	if m.Source() != core.FrpcSourceGhproxy {
+		return url
+	}
+	// ghfast.top is the preferred mirror; gh-proxy.com is the fallback.
+	if strings.HasPrefix(url, "https://github.com/") || strings.HasPrefix(url, "https://objects.githubusercontent.com/") {
+		return ghproxyPrefixes[0] + url
+	}
+	return url
+}
+
+// downloadWithFallback tries the configured mirror list in order. When the
+// ghproxy source is selected it attempts each prefix; otherwise it downloads
+// from GitHub directly.
+func (m *Manager) downloadWithFallback(ctx context.Context, originalURL, dest string) error {
+	if m.Source() != core.FrpcSourceGhproxy {
+		return m.download(ctx, originalURL, dest)
+	}
+	if !(strings.HasPrefix(originalURL, "https://github.com/") || strings.HasPrefix(originalURL, "https://objects.githubusercontent.com/")) {
+		return m.download(ctx, originalURL, dest)
+	}
+	for _, prefix := range ghproxyPrefixes {
+		url := prefix + originalURL
+		if err := m.download(ctx, url, dest); err == nil {
+			return nil
+		}
+		_ = os.Remove(dest)
+	}
+	// All mirrors failed; fall back to GitHub direct as a last resort.
+	return m.download(ctx, originalURL, dest)
 }
 
 func (m *Manager) runVersion(ctx context.Context) (string, error) {
@@ -227,7 +323,7 @@ func findAsset(release ghRelease, name string) *ghAsset {
 	return nil
 }
 
-func download(ctx context.Context, url, dest string) error {
+func (m *Manager) download(ctx context.Context, url, dest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -245,12 +341,45 @@ func download(ctx context.Context, url, dest string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(f, resp.Body)
-	return err
+
+	total := resp.ContentLength
+	var written int64
+	buf := make([]byte, 64*1024)
+	lastPct := -1
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, err := f.Write(buf[:n]); err != nil {
+				return err
+			}
+			written += int64(n)
+			if total > 0 {
+				pct := int(written * 100 / total)
+				if pct != lastPct {
+					lastPct = pct
+					m.emitProgress(core.DownloadProgress{
+						Active:     true,
+						Stage:      "downloading",
+						Percent:    pct,
+						Downloaded: written,
+						Total:      total,
+					})
+				}
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	return nil
 }
 
-func verifyChecksum(ctx context.Context, checksumURL, assetName, archivePath string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
+func (m *Manager) verifyChecksum(ctx context.Context, checksumURL, assetName, archivePath string) error {
+	url := m.mirrorURL(checksumURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}

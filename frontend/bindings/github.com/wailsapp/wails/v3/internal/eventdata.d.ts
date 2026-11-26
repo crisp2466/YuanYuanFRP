@@ -14,6 +14,7 @@ declare module "@wailsio/runtime" {
         interface CustomEvents {
             "logs:batch": core$0.LogEntry[] | null;
             "state:changed": core$0.AppState;
+            "update:progress": core$0.DownloadProgress;
         }
     }
 }

@@ -7,6 +7,7 @@ export {
 
 export type {
     AppState,
+    DownloadProgress,
     LogEntry,
     Profile,
     ProxyConfig,
