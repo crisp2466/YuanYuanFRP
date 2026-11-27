@@ -37,6 +37,7 @@ export interface Settings {
   autoUpdate: boolean;
   startMinimized: boolean;
   frpcSource: string;
+  autoReconnect: boolean;
 }
 
 export interface RuntimeInfo {
@@ -298,6 +299,7 @@ const mockStateValue: AppState = {
     autoUpdate: true,
     startMinimized: false,
     frpcSource: "ghproxy",
+    autoReconnect: true,
   },
   runtime: {
     installed: false,

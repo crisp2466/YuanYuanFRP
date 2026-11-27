@@ -102,6 +102,7 @@ pub async fn start(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), Str
 
 #[tauri::command]
 pub async fn stop(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
+    state.mark_user_stopped();
     state.runner.stop().await?;
     state.refresh_runtime().await;
     state.emit_state(&app).await;

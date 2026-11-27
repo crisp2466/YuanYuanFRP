@@ -160,6 +160,7 @@ async fn handle_tray_action(app: &tauri::AppHandle, action: &str) {
             state.emit_state(app).await;
         }
         "stop" => {
+            state.mark_user_stopped();
             let _ = state.runner.stop().await;
             state.refresh_runtime().await;
             state.emit_state(app).await;
@@ -200,6 +201,8 @@ fn spawn_process_monitor(app: tauri::AppHandle, state: Arc<App>) {
             if state.runner.check_exit().await {
                 state.refresh_runtime().await;
                 state.emit_state(&app).await;
+                // frpc dropped on its own (server unreachable, network change…).
+                state.spawn_auto_reconnect(app.clone());
             }
         }
     });

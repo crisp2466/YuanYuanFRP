@@ -89,6 +89,13 @@ function save() {
       </div>
       <div class="settings-row">
         <div>
+          <div class="settings-row-label">{{ t("settings.autoReconnect") }}</div>
+          <div class="settings-row-desc">{{ t("settings.autoReconnectDesc") }}</div>
+        </div>
+        <n-switch v-model:value="form!.autoReconnect" />
+      </div>
+      <div class="settings-row">
+        <div>
           <div class="settings-row-label">{{ t("settings.autoConnect") }}</div>
         </div>
         <n-switch v-model:value="form!.autoConnect" />

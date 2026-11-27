@@ -35,18 +35,18 @@ impl LogHub {
 
     /// Appends one output line, detecting its level.
     pub fn add(&self, line: &str) {
-        let line = line.trim_end_matches(['\r', '\n']);
+        let line = strip_ansi(line.trim_end_matches(['\r', '\n']));
         if line.is_empty() {
             return;
         }
-        let level = detect_level(line);
+        let level = detect_level(&line);
         if let Ok(mut inner) = self.inner.lock() {
             inner.next_id += 1;
             let entry = LogEntry {
                 id: inner.next_id,
                 time: now_rfc3339(),
                 level: level.to_string(),
-                message: line.to_string(),
+                message: line,
             };
             inner.entries.push_back(entry.clone());
             while inner.entries.len() > self.cap {
@@ -79,6 +79,33 @@ impl LogHub {
         };
         std::mem::take(&mut inner.pending)
     }
+}
+
+/// Removes ANSI SGR escape sequences (`ESC [ ... m`) so colourised frpc output
+/// renders as plain text in the log panel.
+fn strip_ansi(input: &str) -> String {
+    if !input.contains('\u{1b}') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\u{1b}' {
+            out.push(ch);
+            continue;
+        }
+        // CSI sequence: ESC [ params letter
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            while let Some(&next) = chars.peek() {
+                chars.next();
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn detect_level(line: &str) -> &'static str {

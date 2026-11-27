@@ -29,7 +29,9 @@ pub fn render_toml(profile: &Profile) -> String {
     let _ = writeln!(out, "serverPort = {}", profile.server_port);
     let _ = writeln!(out, "auth.method = \"token\"");
     let _ = writeln!(out, "auth.token = {}", tq(&profile.token));
-    let _ = writeln!(out, "log.level = \"info\"\n");
+    // frpc colourises its console output; the log panel renders plain text.
+    let _ = writeln!(out, "log.level = \"info\"");
+    let _ = writeln!(out, "log.disablePrintColor = true\n");
 
     for proxy in &profile.proxies {
         out.push_str("[[proxies]]\n");

@@ -36,7 +36,15 @@ pub struct ProxyConfig {
     pub name: String,
     #[serde(rename = "type", default)]
     pub proxy_type: String,
-    #[serde(default, deserialize_with = "null_to_default")]
+    // "localIP" does not round-trip through serde's camelCase rule (which would
+    // produce "localIp"), and the frontend uses the all-caps IP spelling.
+    // The alias keeps files written by older builds readable.
+    #[serde(
+        rename = "localIP",
+        alias = "localIp",
+        default,
+        deserialize_with = "null_to_default"
+    )]
     pub local_ip: String,
     #[serde(default)]
     pub local_port: u16,
@@ -82,6 +90,13 @@ pub struct Settings {
     pub start_minimized: bool,
     #[serde(default = "default_frpc_source")]
     pub frpc_source: String,
+    /// Restart frpc automatically 5 seconds after it drops unexpectedly.
+    #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_frpc_source() -> String {
@@ -99,6 +114,7 @@ impl Default for Settings {
             auto_update: true,
             start_minimized: false,
             frpc_source: default_frpc_source(),
+            auto_reconnect: true,
         }
     }
 }

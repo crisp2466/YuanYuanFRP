@@ -24,6 +24,10 @@ pub struct App {
     pub logs: Arc<LogHub>,
     pub runtime: Mutex<RuntimeInfo>,
     installing: AtomicBool,
+    /// A reconnect is already scheduled; prevents stacking retries.
+    reconnecting: AtomicBool,
+    /// The user pressed Stop, so an unexpected-exit reconnect must not fire.
+    user_stopped: AtomicBool,
 }
 
 impl App {
@@ -41,6 +45,8 @@ impl App {
             logs,
             runtime: Mutex::new(RuntimeInfo::default()),
             installing: AtomicBool::new(false),
+            reconnecting: AtomicBool::new(false),
+            user_stopped: AtomicBool::new(false),
         }
     }
 
@@ -123,9 +129,51 @@ impl App {
             return Err("frpc 未安装，请先点「立即安装」下载".into());
         }
 
+        self.user_stopped.store(false, Ordering::SeqCst);
         self.runner.start(&profile, &store_dir, &frpc_path).await?;
         self.refresh_runtime().await;
         Ok(())
+    }
+
+    /// Records that the stop was intentional, so no reconnect is scheduled.
+    pub fn mark_user_stopped(&self) {
+        self.user_stopped.store(true, Ordering::SeqCst);
+        self.reconnecting.store(false, Ordering::SeqCst);
+    }
+
+    /// Schedules a single reconnect attempt 5 seconds after frpc exits on its
+    /// own. Skipped when the user stopped it manually or disabled the option.
+    pub fn spawn_auto_reconnect(self: &Arc<Self>, app: AppHandle) {
+        if self.user_stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.reconnecting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move {
+            this.logs
+                .add("[自动重连] frpc 连接中断，5 秒后自动重试…");
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+
+            let enabled = {
+                let store = this.store.lock().await;
+                store.settings().auto_reconnect
+            };
+            let idle = this.runner.status().await != STATUS_RUNNING;
+            let cancelled = this.user_stopped.load(Ordering::SeqCst);
+
+            if enabled && idle && !cancelled {
+                match this.start_active().await {
+                    Ok(()) => this.logs.add("[自动重连] 已重启 frpc，正在连接服务器…"),
+                    Err(err) => this.logs.add(&format!("[自动重连] 启动失败: {}", err)),
+                }
+                this.emit_state(&app).await;
+            }
+
+            this.reconnecting.store(false, Ordering::SeqCst);
+        });
     }
 
     pub async fn restart_active(&self) -> Result<(), String> {
