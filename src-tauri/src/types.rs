@@ -1,0 +1,164 @@
+//! Shared data models. Field names are camelCase on the wire so the
+//! existing Vue frontend keeps working unchanged.
+
+use serde::{Deserialize, Serialize};
+
+pub const PROXY_TYPE_TCP: &str = "tcp";
+pub const PROXY_TYPE_UDP: &str = "udp";
+pub const PROXY_TYPE_HTTP: &str = "http";
+pub const PROXY_TYPE_HTTPS: &str = "https";
+
+/// Valid proxy types accepted by the UI.
+pub fn valid_proxy_types() -> [&'static str; 4] {
+    [
+        PROXY_TYPE_TCP,
+        PROXY_TYPE_UDP,
+        PROXY_TYPE_HTTP,
+        PROXY_TYPE_HTTPS,
+    ]
+}
+
+fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    let opt = Option::<T>::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyConfig {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub proxy_type: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub local_ip: String,
+    #[serde(default)]
+    pub local_port: u16,
+    #[serde(default)]
+    pub remote_port: u16,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub custom_domains: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub server_addr: String,
+    #[serde(default)]
+    pub server_port: u16,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub proxies: Vec<ProxyConfig>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+pub const FRPC_SOURCE_GITHUB: &str = "github";
+pub const FRPC_SOURCE_GHPROXY: &str = "ghproxy";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub language: String,
+    pub theme: String,
+    pub close_to_tray: bool,
+    pub auto_start: bool,
+    pub auto_connect: bool,
+    pub auto_update: bool,
+    pub start_minimized: bool,
+    #[serde(default = "default_frpc_source")]
+    pub frpc_source: String,
+}
+
+fn default_frpc_source() -> String {
+    FRPC_SOURCE_GHPROXY.to_string()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: "zh-CN".into(),
+            theme: "dark".into(),
+            close_to_tray: true,
+            auto_start: false,
+            auto_connect: false,
+            auto_update: true,
+            start_minimized: false,
+            frpc_source: default_frpc_source(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInfo {
+    pub installed: bool,
+    pub version: String,
+    pub latest_version: String,
+    pub path: String,
+    pub update_available: bool,
+    pub pid: i32,
+    pub started_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    pub profiles: Vec<Profile>,
+    pub active_profile_id: String,
+    pub running: bool,
+    pub status: String,
+    pub settings: Settings,
+    pub runtime: RuntimeInfo,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub id: i64,
+    pub time: String,
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationIssue {
+    pub field: String,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub active: bool,
+    pub stage: String,
+    pub percent: u32,
+    pub downloaded: u64,
+    pub total: u64,
+    pub error: String,
+}
+
+pub const STATUS_STOPPED: &str = "stopped";
+/// Reserved for future transitional states; the UI already has labels for them.
+#[allow(dead_code)]
+pub const STATUS_STARTING: &str = "starting";
+pub const STATUS_RUNNING: &str = "running";
+pub const STATUS_STOPPING: &str = "stopping";
+pub const STATUS_ERROR: &str = "error";
+#[allow(dead_code)]
+pub const STATUS_INSTALLING: &str = "installing";

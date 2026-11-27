@@ -1,6 +1,33 @@
 import { reactive, computed } from "vue";
+import { createDiscreteApi } from "naive-ui";
 import * as api from "./api";
 import { setLanguage } from "./i18n";
+
+const { message } = createDiscreteApi(["message"]);
+
+/** Surfaces backend errors instead of letting them vanish as unhandled rejections. */
+function fail(err: unknown) {
+  const text =
+    typeof err === "string"
+      ? err
+      : err instanceof Error
+        ? err.message
+        : String(err ?? "操作失败");
+  message.error(text);
+}
+
+/** Runs an action with busy-state handling and user-visible error reporting. */
+async function act(fn: () => Promise<void>, refreshAfter = true) {
+  state.busy = true;
+  try {
+    await fn();
+    if (refreshAfter) await refresh();
+  } catch (err) {
+    fail(err);
+  } finally {
+    state.busy = false;
+  }
+}
 
 export type View = "dashboard" | "tunnels" | "logs" | "settings";
 
@@ -110,49 +137,35 @@ async function saveProfile(profile: api.Profile) {
     await api.saveProfile(profile);
     state.profileModalOpen = false;
     await refresh();
+  } catch (err) {
+    fail(err);
   } finally {
     state.busy = false;
   }
 }
 
 async function deleteProfile(id: string) {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.deleteProfile(id);
-    await refresh();
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function duplicateProfile(id: string) {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.duplicateProfile(id);
-    await refresh();
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function activateProfile(id: string) {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.activateProfile(id);
-    await refresh();
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function start() {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.start();
-    await refresh();
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function stop() {
@@ -166,13 +179,9 @@ async function stop() {
 }
 
 async function restart() {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.restart();
-    await refresh();
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function loadLogs() {
@@ -237,30 +246,24 @@ async function deleteProxy(profileId: string, proxyId: string) {
 }
 
 async function updateSettings(settings: api.Settings) {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.updateSettings(settings);
-    await refresh();
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function checkForUpdate() {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.checkForUpdate();
-    await refresh();
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function installUpdate() {
+  // The download runs in the background; progress arrives via onUpdateProgress.
   state.busy = true;
   try {
     await api.installUpdate();
-    await refresh();
+  } catch (err) {
+    fail(err);
   } finally {
     state.busy = false;
   }

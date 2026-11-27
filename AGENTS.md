@@ -3,12 +3,12 @@
 ## 一、项目是什么
 
 YuanYuanFRP 是一个**界面美观、资源占用低**的 FRP（Fast Reverse Proxy）桌面客户端，
-用 Go + Wails v3 开发，前端是 Vue 3 + TypeScript + Vite。
+基于 **Tauri 2（Rust 后端）+ Vue 3 + TypeScript**。
 
 它不内置、不重新编译 frp 本体，而是**调用外部官方 `frpc` 可执行文件**，并通过内置的
 更新器自动下载最新版 `frpc`。frpc 二进制存放在安装目录下的 `frpc/`（主程序 exe 同目录）。
 
-> 设计原则：**不做“把 frp 库嵌入 Go 程序”的方案**；frpc 作为独立进程运行，客户端只负责
+> 设计原则：**不做"把 frp 库嵌入客户端"的方案**；frpc 作为独立进程运行，客户端只负责
 > 配置生成、进程管理与日志转发。这样既保持体积小，也方便跟随官方发布节奏更新。
 
 ---
@@ -18,13 +18,14 @@ YuanYuanFRP 是一个**界面美观、资源占用低**的 FRP（Fast Reverse Pr
 - **多 Profile 管理**：多个服务端/配置组之间一键切换；支持新建、复制、删除、激活。
 - **托盘常驻 + 关闭最小化**：点关闭按钮隐藏到系统托盘，不退出进程；托盘菜单提供
   显示窗口 / 启动 / 停止 / 重启 / 退出。
-- **开机自启**：Windows 写注册表 `HKCU\...\CurrentVersion\Run`，Linux 写 systemd user unit。
-- **实时日志流**：后端批量缓冲（`LogHub`，容量 1000 条），通过 Wails 事件批量推送到前端。
-- **图形化配置生成 + 实时校验**：表单式填写代理配置，后端 `core.ValidateProfile` 实时校验，
+- **开机自启**：Windows 写注册表 `HKCU\...\CurrentVersion\Run`。
+- **实时日志流**：`LogHub` 环形缓冲（容量 1000），后台每 200ms 取一批推给前端。
+- **图形化配置生成 + 实时校验**：表单式填写，后端 `validation::validate_profile` 校验，
   生成标准 frpc TOML。
-- **深色模式**：默认深色主题（背景 `#0E111A`），Wails 窗口主题设为 Dark。
+- **深色模式 + 无边框自绘标题栏**：`decorations: false`，前端 `TitleBar.vue` 自绘。
 - **多语言**：前端 `src/i18n.ts` 提供中英双语。
-- **内嵌 frpc 自动更新**：`internal/update` 从 GitHub Releases 拉取最新 frpc，自动安装/提示更新。
+- **frpc 下载进度 + 国内加速源**：实时进度条；默认 ghproxy 镜像，失败回退 GitHub 直连。
+- **frpc 自动更新**：GitHub Releases → 多镜像下载 → SHA256 校验 → 解压替换。
 
 ---
 
@@ -32,155 +33,107 @@ YuanYuanFRP 是一个**界面美观、资源占用低**的 FRP（Fast Reverse Pr
 
 | 层 | 技术 |
 |---|---|
-| GUI 框架 | Wails v3（`v3.0.0`），WebView2（Windows）/ WebKitGTK（Linux） |
-| 后端 | Go 1.26，`yuanyuanfrp` 模块 |
-| 前端 | Vue 3 + TypeScript + Vite |
-| 安装器 | 自研 Go 安装器（`installer/`），零外部打包依赖 |
-| 进程管理 | `internal/runner`（启动/停止/重启 frpc） |
-| 配置存储 | `internal/core`（TOML 读写 + JSON 存储 + 校验） |
+| 应用框架 | Tauri 2（wry + tao + WebView2） |
+| 后端 | Rust（tokio / reqwest / serde / zip / flate2 / sha2） |
+| 前端 | Vue 3 + TypeScript + Vite + naive-ui + lucide 图标 |
+| 打包 | Tauri NSIS（per-user 安装） |
 
-### 关键目录
+### 关键模块
 
 ```
-app_service.go        # Wails 绑定的核心服务（唯一对外 API 门面）
-main.go               # 应用入口：窗口、托盘、事件、单实例
-frontend/             # Vue 前端源码
-  src/components/     # Dashboard / Sidebar / Tunnels / LogsView / SettingsView / 各种 Modal
-internal/
-  core/               # 类型、存储、TOML 生成、校验
-  runner/             # frpc 进程管理 + 日志缓冲（LogHub）
-  update/             # frpc 自动更新器
-  autostart/          # 开机自启（Windows/Linux/其他平台桩）
-  winshell/           # Windows 快捷方式、Defender 排除项、MessageBox 等
-  uninstall/          # 卸载逻辑（--uninstall / --yes）
-installer/            # 自研安装器（独立 Go 程序）
-  service.go          # 安装/浏览/启动/进度逻辑
-  api.go              # GET 路由（/setup/*）
-  ui/index.html       # 安装向导（纯静态深色）
-scripts/build-setup.sh# 打包安装程序
-build/                # Wails 构建配置与图标
+src-tauri/src/
+  lib.rs         应用装配：窗口、托盘、日志泵、进程监控、启动任务
+  commands.rs    暴露给前端的 Tauri 命令（get_state / start / stop / ...）
+  app.rs         共享状态：Store / Runner / Updater / LogHub / RuntimeInfo
+  types.rs       数据模型（serde camelCase，与前端 TS 接口一一对应）
+  store.rs       profiles.json / settings.json / active.json 的读写
+  runner.rs      frpc 进程生命周期（spawn / kill / 自退出检测）
+  loghub.rs      日志环形缓冲 + 批量取批
+  update.rs      frpc 下载（多镜像回退）+ 进度回调 + 校验 + 解压
+  validation.rs  配置校验
+  toml.rs        frpc TOML 渲染
+  autostart.rs   注册表 Run 项
+  uninstall.rs   --uninstall 命令行卸载
+frontend/src/
+  api.ts         Tauri invoke / listen 封装（非 Tauri 环境走 mock）
+  store.ts       全局状态 + 统一错误提示
+  components/    TitleBar / Sidebar / Dashboard / Tunnels / LogsView / SettingsView / 弹窗
 ```
+
+### 事件与命令
+
+前端 → 后端：`invoke("get_state" | "save_profile" | "start" | "stop" | ...)`
+后端 → 前端：
+- `state:changed` → 完整 `AppState` 快照
+- `logs:batch` → `LogEntry[]`
+- `update:progress` → `DownloadProgress`
 
 ---
 
-## 四、如何构建
-
-### 前置
-
-- Go 1.26+（本项目自带工具链在 `.tools/go/bin/go.exe`，`go.mod` 声明 `go 1.26.0`）
-- Node.js + npm（前端构建）
-- Wails v3 CLI（`wails3`）
-
-### 主程序
+## 四、构建
 
 ```bash
-# 安装依赖并构建前端，再编译后端
-wails3 build            # 产出 bin/yuanyuanfrp.exe
+# 开发
+cd frontend && npm install
+cd ../src-tauri && cargo tauri dev
+
+# 打包（NSIS 安装包 + exe）
+cd src-tauri && cargo tauri build
+# 产物：target/release/bundle/nsis/YuanYuanFRP_0.1.0_x64-setup.exe
 ```
 
-### 安装器
+### Windows + GNU 工具链的坑（若用 x86_64-pc-windows-gnu）
 
-```bash
-# 需先构建出主程序，脚本会 gzip 压缩后内嵌进安装器
-./scripts/build-setup.sh 0.1.0
-# 产出 bin/YuanYuanFRP-Setup-0.1.0.exe
-```
-
-### 运行 / 调试
-
-```bash
-wails3 dev              # 开发模式（前端热更新）
-./yuanyuanfrp.exe --minimized    # 启动即最小化到托盘
-./yuanyuanfrp.exe --uninstall    # 卸载（交互确认）
-./yuanyuanfrp.exe --uninstall --yes   # 静默卸载
-```
-
-### 测试
-
-```bash
-go test ./...           # 单元测试（core / installer 等）
-```
+1. `crate-type` **不能包含 `cdylib`**：GNU ld 有 65535 导出序号上限，链接会报
+   `export ordinal too large`。桌面端用 `["rlib"]` 即可。
+2. 必须开 `-C target-feature=+crt-static`（已写入 `src-tauri/.cargo/config.toml`），
+   否则 exe 依赖 `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，在用户机器上起不来。
+3. `cargo test` 的测试 harness 在该工具链下可能报 `STATUS_ENTRYPOINT_NOT_FOUND`，
+   属环境限制；功能验证以实际运行 exe 为准。
 
 ---
 
-## 五、安装器的行为说明
-
-安装器是一个独立 Go 程序，通过 `go:embed` 内嵌：
-- 深色向导 UI（欢迎 → 选项 → 进度 → 完成）
-- 主程序的 gzip 压缩包（`installer/payload/*.gz`）
-
-**选项页**（对应后端 `InstallOptions`）：
-
-| 选项 | 说明 | 默认 |
-|---|---|---|
-| 安装位置 | 默认 `%LOCALAPPDATA%\Programs\YuanYuanFRP`，可“浏览…” | 开 |
-| 创建桌面快捷方式 | 写 `Desktop\YuanYuanFRP.lnk` | 开 |
-| 添加到开始菜单 | 写 `Start Menu\Programs\YuanYuanFRP\` | 开 |
-| 添加到 Windows 安全中心排除项 | `Add-MpPreference`（需 UAC 提权） | 开 |
-| 安装后立即启动 | 完成后拉起主程序 | 开 |
-
-安装完成后写入卸载注册表键
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\YuanYuanFRP`，支持
-“设置 → 应用”卸载，也支持 `--uninstall` 命令行卸载。
-
-> 已知实现细节（维护时注意）：
-> - 安装器前后端通信走 `Assets.Middleware` 拦截 `/setup/*`，**只用 GET + query string**
->   （POST body 经 assetserver 不可靠）。
-> - 原生“浏览…”对话框必须**异步**弹出：在 WebView 请求线程里同步调用会卡死，
->   正确做法是 goroutine 弹出 + 前端轮询 `/setup/browse-state`。
-> - `OpenFile().SetDirectory(path)` 会先 `GetFileAttributesEx` 校验目录，若目标目录
->   尚不存在会导致对话框不弹出——必须先取一个**真实存在**的祖先目录再传入。
-
----
-
-## 六、AI 上下文提示词（可直接粘贴使用）
+## 五、AI 上下文提示词（可直接粘贴使用）
 
 ```
-你正在维护 YuanYuanFRP，一个用 Go + Wails v3 开发的轻量 FRP 桌面客户端。
+你正在维护 YuanYuanFRP，一个用 Tauri 2 (Rust) + Vue 3 开发的轻量 FRP 桌面客户端。
 
 【定位与约束】
-- 前端 Vue 3 + TypeScript + Vite，后端 Go 1.26，GUI 框架 Wails v3。
-- 不要用 Go 库重新编译或内嵌 frp；frpc 作为外部官方二进制运行，
-  由 internal/update 自动下载更新，存放在主程序 exe 同目录的 frpc/ 下。
-- 界面要求美观、资源占用低；默认深色主题（背景 #0E111A）。
-- 中文环境：股票/涨跌红涨绿跌等金融惯例（若涉及）按中国习惯。
+- 后端 Rust（src-tauri/），前端 Vue 3 + TypeScript + Vite（frontend/）。
+- 不要用 Rust/Go 库内嵌 frp；frpc 作为外部官方二进制运行，
+  由 update.rs 自动下载更新，存放在主程序 exe 同目录的 frpc/ 下。
+- 界面要求美观、资源占用低；默认深色主题，无边框自绘标题栏。
 
 【核心模块】
-- app_service.go：Wails 绑定服务的唯一门面（GetState/SaveProfile/Start/Stop/
-  UpdateSettings/CheckForUpdate/...）。
-- internal/core：Profile/Settings 类型、JSON 存储、TOML 生成、ValidateProfile 校验。
-- internal/runner：frpc 进程生命周期 + LogHub（批量缓冲 1000 条，事件推送给前端）。
-- internal/update：frpc 更新器。
-- internal/autostart：开机自启（Windows 注册表 Run / Linux systemd user）。
-- internal/winshell：Windows 快捷方式、Defender 排除项等。
-- internal/uninstall：卸载逻辑（--uninstall / --yes）。
-- installer/：自研 Windows 安装器（独立 Go 程序，内嵌主程序 gzip 与深色向导 UI）。
+- src-tauri/src/lib.rs：应用装配（窗口、托盘、日志泵、进程监控）
+- commands.rs：Tauri 命令；app.rs：共享状态
+- store.rs：配置持久化；runner.rs：frpc 进程；loghub.rs：日志批推
+- update.rs：frpc 下载（多镜像回退 + 进度）；validation.rs：校验；toml.rs：配置生成
+- frontend/src/api.ts：invoke/listen 封装；store.ts：全局状态
 
-【安装器关键约定】
-- 前后端通信走 Assets.Middleware 的 /setup/*，只用 GET + query string。
-- 原生文件夹选择对话框必须异步弹出（goroutine + 前端轮询 browse-state），
-  不能同步调用。
-- SetDirectory 前必须先定位真实存在的祖先目录，否则对话框会因
-  GetFileAttributesEx 校验失败而不弹出。
+【关键约定】
+- 前后端数据字段用 camelCase（Rust 侧 serde rename_all）。
+- 下载进度通过 update:progress 事件推送，前端 installUpdate 不阻塞。
+- 关闭窗口 = 隐藏到托盘（on_window_event 里 prevent_close）。
+- 配置校验允许空隧道列表（先建配置、后加隧道）。
 
 【构建】
-- 主程序：wails3 build（先装前端依赖、构建，再编译后端）。
-- 安装器：./scripts/build-setup.sh <版本号>（依赖 bin/yuanyuanfrp.exe）。
-- 测试：go test ./...。
-- 工具链位于 .tools/（本地开发，不入库）。
+- 开发：cd src-tauri && cargo tauri dev
+- 打包：cd src-tauri && cargo tauri build（产出 NSIS 安装包）
+- 若用 GNU 工具链：crate-type 不能有 cdylib，且必须 crt-static。
 
 【风格】
-- 代码注释、提交信息用中文与英文均可，保持与现有代码一致。
-- 修改前先读相关文件，尽量复用已有类型与工具函数，不要重复造轮子。
+- 修改前先读相关文件，复用已有类型与工具函数，不重复造轮子。
 ```
 
 ---
 
-## 七、快速维护备忘
+## 六、快速维护备忘
 
-- 新增一个前端页面 → 在 `frontend/src/components/` 建组件，`Sidebar.vue` 加导航，
-  需要数据时在 `app_service.go` 加方法（Wails 会自动生成 TS 绑定）。
-- 新增校验规则 → `internal/core/validation.go`。
-- 改 frpc 下载/更新逻辑 → `internal/update/update.go`。
-- 改安装器选项 → `installer/service.go` 的 `InstallOptions` + `installer/ui/index.html`。
-- 改卸载逻辑 → `internal/uninstall/uninstall_windows.go`。
+- 新增前端页面 → `frontend/src/components/` 建组件，`Sidebar.vue` 加导航，
+  需要数据时在 `commands.rs` 加命令并在此处 `invoke_handler!` 注册。
+- 新增校验规则 → `src-tauri/src/validation.rs`。
+- 改 frpc 下载/更新 → `src-tauri/src/update.rs`（镜像列表 `GHPROXY_PREFIXES`）。
+- 改安装器行为 → `src-tauri/tauri.conf.json` 的 `bundle.windows.nsis`
+  + `src-tauri/windows/hooks.nsi`。
+- 改卸载逻辑 → `src-tauri/src/uninstall.rs`。

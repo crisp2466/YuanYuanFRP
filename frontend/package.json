@@ -10,12 +10,13 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@wailsio/runtime": "3.0.0",
+    "@tauri-apps/api": "^2.12.5",
     "lucide-vue-next": "^0.577.0",
     "naive-ui": "^2.45.3",
     "vue": "^3.2.45"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
     "@vitejs/plugin-vue": "^6.0.0",
     "typescript": "~5.9.3",
     "vite": "^8.2.4",

@@ -2,7 +2,7 @@
 
 一个界面美观、资源占用低的 [FRP](https://github.com/fatedier/frp) 桌面客户端。
 
-基于 **Go + Wails v3** 开发，前端 **Vue 3 + TypeScript + Vite**。它不重新编译、不内嵌 frp，
+基于 **Tauri 2 (Rust) + Vue 3 + TypeScript** 开发。它不重新编译、不内嵌 frp，
 而是调用**外部官方 `frpc` 进程**，并通过内置更新器自动跟随官方发布节奏更新。
 
 > 💡 设计原则：保持客户端轻量，frpc 作为独立进程运行，客户端只负责配置生成、进程管理与日志转发。
@@ -13,12 +13,13 @@
 
 - 🗂 **多 Profile 管理** —— 多个服务端/配置组一键切换，支持新建、复制、删除、激活
 - 📌 **托盘常驻 + 关闭最小化** —— 关闭窗口隐藏到系统托盘，不退出进程
-- 🚀 **开机自启** —— Windows 写注册表 `Run`，Linux 写 systemd user unit
-- 📜 **实时日志流** —— 后端批量缓冲、事件推送，前端流畅滚动展示
+- 🚀 **开机自启** —— Windows 写注册表 `Run`
+- 📜 **实时日志流** —— 后端批量缓冲（200ms 一批）、事件推送，前端流畅滚动展示
 - 🧩 **图形化配置 + 实时校验** —— 表单式填写，后端实时校验并生成标准 frpc TOML
-- 🌙 **深色模式** —— 默认深色主题
+- 🌙 **深色模式** —— 默认深色主题，无边框自绘标题栏
 - 🌐 **多语言** —— 中英双语
-- 🔄 **内嵌 frpc 自动更新** —— 从 GitHub Releases 自动下载、更新 frpc
+- ⬇️ **frpc 下载进度 + 国内加速源** —— 实时进度条，默认走国内镜像，失败自动回退官方源
+- 🔄 **内嵌 frpc 自动更新** —— 从 GitHub Releases 自动下载、校验（SHA256）、解压、替换
 
 ---
 
@@ -38,35 +39,34 @@ screenshots/
 
 ## 🚀 快速开始
 
-### 从源码构建
+### 环境要求
+
+- **Node.js** 18+
+- **Rust** 1.77+（Windows 推荐 `x86_64-pc-windows-msvc`）
+- Windows 额外需要 **WebView2 Runtime**（Win11 自带）
+
+### 开发
 
 ```bash
-# 1. 安装前端依赖并构建，再编译后端（需先安装 Wails v3 CLI）
-wails3 build
-# 产出 bin/yuanyuanfrp.exe
+cd frontend && npm install          # 安装前端依赖
+cd ../src-tauri
+cargo tauri dev                     # 或 npx tauri dev
 ```
 
-### 构建 Windows 安装器
+### 打包
 
 ```bash
-# 需先构建出主程序，脚本会 gzip 压缩后内嵌进安装器
-./scripts/build-setup.sh 0.1.0
-# 产出 bin/YuanYuanFRP-Setup-0.1.0.exe
+cd src-tauri
+cargo tauri build                   # 产出安装包与免安装 exe
+# 产物：src-tauri/target/release/bundle/nsis/YuanYuanFRP_0.1.0_x64-setup.exe
 ```
 
-### 运行 / 调试
+### 卸载
 
 ```bash
-wails3 dev                              # 开发模式（前端热更新）
-./yuanyuanfrp.exe --minimized           # 启动即最小化到托盘
-./yuanyuanfrp.exe --uninstall           # 卸载（交互确认）
-./yuanyuanfrp.exe --uninstall --yes     # 静默卸载
-```
-
-### 测试
-
-```bash
-go test ./...
+# 图形化：设置 → 应用 → YuanYuanFRP → 卸载
+# 命令行：
+"%LOCALAPPDATA%\YuanYuanFRP\yuanyuanfrp.exe" --uninstall --yes
 ```
 
 ---
@@ -75,10 +75,10 @@ go test ./...
 
 | 层 | 技术 |
 |---|---|
-| GUI 框架 | [Wails v3](https://wails.io) |
-| 后端 | Go 1.26 |
-| 前端 | Vue 3 + TypeScript + Vite |
-| 安装器 | 自研 Go 安装器（零外部打包依赖） |
+| 应用框架 | [Tauri 2](https://tauri.app) |
+| 后端 | Rust（tokio / reqwest / serde） |
+| 前端 | Vue 3 + TypeScript + Vite + naive-ui |
+| 打包 | Tauri NSIS（per-user 安装，无需管理员） |
 
 ---
 
@@ -86,37 +86,53 @@ go test ./...
 
 ```
 .
-├── app_service.go        # Wails 绑定的核心服务（唯一对外 API 门面）
-├── main.go               # 应用入口：窗口、托盘、事件、单实例
-├── frontend/             # Vue 前端源码
-│   └── src/components/   # Dashboard / Sidebar / Tunnels / LogsView / SettingsView ...
-├── internal/
-│   ├── core/             # 类型、存储、TOML 生成、校验
-│   ├── runner/           # frpc 进程管理 + 日志缓冲（LogHub）
-│   ├── update/           # frpc 自动更新器
-│   ├── autostart/        # 开机自启（Windows / Linux）
-│   ├── winshell/         # Windows 快捷方式、Defender 排除项等
-│   └── uninstall/        # 卸载逻辑
-├── installer/            # 自研 Windows 安装器（独立 Go 程序）
-├── scripts/build-setup.sh# 打包安装程序
-└── build/                # Wails 构建配置与图标
+├── frontend/                  # Vue 前端
+│   ├── src/
+│   │   ├── api.ts             # Tauri invoke / event 封装（含浏览器预览 mock）
+│   │   ├── store.ts           # 全局状态
+│   │   └── components/        # TitleBar / Sidebar / Dashboard / Tunnels / Logs / Settings
+│   └── dist/                  # 构建产物（被打包进 exe）
+├── src-tauri/
+│   ├── src/
+│   │   ├── lib.rs             # 应用装配：窗口、托盘、日志推送、进程监控
+│   │   ├── commands.rs        # 暴露给前端的 Tauri 命令
+│   │   ├── app.rs             # 共享状态（store / runner / updater / logs）
+│   │   ├── types.rs           # 数据模型（camelCase over the bridge）
+│   │   ├── store.rs           # 配置持久化（%APPDATA%\YuanYuanFRP）
+│   │   ├── runner.rs          # frpc 进程生命周期
+│   │   ├── loghub.rs          # 日志环形缓冲 + 批量推送
+│   │   ├── update.rs          # frpc 下载/校验/解压（多镜像回退）
+│   │   ├── validation.rs      # 配置校验
+│   │   ├── toml.rs            # frpc TOML 渲染
+│   │   ├── autostart.rs       # 注册表 Run 项
+│   │   └── uninstall.rs       # --uninstall 命令行卸载
+│   ├── capabilities/          # 权限声明
+│   ├── windows/hooks.nsi      # 安装器自定义钩子（Defender 排除项等）
+│   └── tauri.conf.json
+└── README.md
 ```
 
 ---
 
-## 📦 安装器
+## 🔧 配置与数据
 
-安装器提供以下可选项（安装向导中勾选）：
+| 路径 | 内容 |
+|---|---|
+| `%APPDATA%\YuanYuanFRP\profiles.json` | 所有配置组 |
+| `%APPDATA%\YuanYuanFRP\settings.json` | 应用设置 |
+| `%APPDATA%\YuanYuanFRP\active.json` | 当前激活的配置 |
+| `%APPDATA%\YuanYuanFRP\toml\<id>.toml` | 运行时生成的 frpc 配置 |
+| `<安装目录>\frpc\frpc.exe` | 托管的 frpc 二进制 |
 
-| 选项 | 说明 | 默认 |
-|---|---|---|
-| 安装位置 | 默认 `%LOCALAPPDATA%\Programs\YuanYuanFRP`，支持“浏览…” | — |
-| 创建桌面快捷方式 | 写 `Desktop\YuanYuanFRP.lnk` | ✅ |
-| 添加到开始菜单 | 写 `Start Menu\Programs\YuanYuanFRP\` | ✅ |
-| 添加到安全中心排除项 | `Add-MpPreference`（需 UAC 提权） | ✅ |
-| 安装后立即启动 | 完成后拉起主程序 | ✅ |
+---
 
-安装完成后写入卸载注册表键，支持系统“设置 → 应用”卸载，也支持 `--uninstall` 命令行卸载。
+## 📦 安装包说明
+
+安装器为 Tauri NSIS，默认 **per-user 安装**（`%LOCALAPPDATA%\YuanYuanFRP`，无需管理员）：
+
+- ✅ 创建桌面快捷方式
+- ✅ 创建开始菜单项
+- ⚠️ Windows 安全中心排除项：安装后自动尝试添加（需要管理员权限；per-user 安装不提权，失败会被静默忽略，不影响使用）
 
 ---
 

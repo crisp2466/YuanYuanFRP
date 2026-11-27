@@ -1,0 +1,15 @@
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[net]
+git-fetch-with-cli = true
+
+[target.x86_64-pc-windows-gnu]
+linker = "gcc"
+ar = "ar"
+# Statically link the MinGW runtime so the produced exe does not depend on
+# libgcc_s_seh-1.dll / libwinpthread-1.dll being present on the target machine.
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,44 @@
+[package]
+name = "yuanyuanfrp"
+version = "0.1.0"
+description = "A lightweight visual FRP client"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "yuanyuanfrp_lib"
+# Desktop builds only need an rlib. cdylib/staticlib are for mobile targets and
+# trip the GNU linker's 65535 export-ordinal limit on Windows.
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls", "json"] }
+futures-util = "0.3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
+sha2 = "0.10"
+hex = "0.4"
+dirs = "5"
+rand = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+
+[profile.release]
+panic = "abort"
+codegen-units = 16
+# Thin LTO keeps build times reasonable; full LTO on this dependency tree takes
+# well over half an hour for a couple of hundred KB saved.
+lto = "thin"
+opt-level = "s"
+strip = true

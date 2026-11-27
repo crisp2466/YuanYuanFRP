@@ -1,142 +1,239 @@
-import { Events } from "@wailsio/runtime";
-import * as AppService from "../bindings/yuanyuanfrp/appservice.js";
-import * as core from "../bindings/yuanyuanfrp/internal/core/models.js";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type Profile = core.Profile;
-export type ProxyConfig = core.ProxyConfig;
-export type Settings = core.Settings;
-export type AppState = core.AppState;
-export type RuntimeInfo = core.RuntimeInfo;
-export type LogEntry = core.LogEntry;
-export type ValidationIssue = core.ValidationIssue;
-export type DownloadProgress = core.DownloadProgress;
+// ---------------------------------------------------------------------------
+// Wire types — mirror src-tauri/src/types.rs (camelCase over the bridge).
+// ---------------------------------------------------------------------------
+
+export type ProxyType = "tcp" | "udp" | "http" | "https";
+
+export interface ProxyConfig {
+  id: string;
+  name: string;
+  type: ProxyType;
+  localIP: string;
+  localPort: number;
+  remotePort: number;
+  customDomains: string[];
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  serverAddr: string;
+  serverPort: number;
+  token: string;
+  proxies: ProxyConfig[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Settings {
+  language: string;
+  theme: string;
+  closeToTray: boolean;
+  autoStart: boolean;
+  autoConnect: boolean;
+  autoUpdate: boolean;
+  startMinimized: boolean;
+  frpcSource: string;
+}
+
+export interface RuntimeInfo {
+  installed: boolean;
+  version: string;
+  latestVersion: string;
+  path: string;
+  updateAvailable: boolean;
+  pid: number;
+  startedAt: string;
+}
+
+export interface AppState {
+  profiles: Profile[];
+  activeProfileId: string;
+  running: boolean;
+  status: string;
+  settings: Settings;
+  runtime: RuntimeInfo;
+}
+
+export interface LogEntry {
+  id: number;
+  time: string;
+  level: string;
+  message: string;
+}
+
+export interface ValidationIssue {
+  field: string;
+  message: string;
+}
+
+export interface DownloadProgress {
+  active: boolean;
+  stage: string;
+  percent: number;
+  downloaded: number;
+  total: number;
+  error: string;
+}
 
 export type Unsubscribe = () => void;
 
-function isWailsEnvironment(): boolean {
+// ---------------------------------------------------------------------------
+// Environment detection
+// ---------------------------------------------------------------------------
+
+function isTauriEnvironment(): boolean {
   if (typeof window === "undefined") return false;
-  const anyWindow = window as unknown as {
-    chrome?: { webview?: unknown };
-    webkit?: { messageHandlers?: { wails?: unknown } };
-  };
-  return Boolean(anyWindow.chrome?.webview || anyWindow.webkit?.messageHandlers?.wails);
+  return "__TAURI_INTERNALS__" in window || "__TAURI__" in window;
 }
 
-const isWails = isWailsEnvironment();
+const isTauri = isTauriEnvironment();
 
-export function isWailsApp(): boolean {
-  return isWails;
+export function isTauriApp(): boolean {
+  return isTauri;
 }
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
 
 export async function getState(): Promise<AppState> {
-  if (isWails) return AppService.GetState();
+  if (isTauri) return invoke<AppState>("get_state");
   return mockState();
 }
 
 export async function saveProfile(profile: Profile): Promise<Profile> {
-  if (isWails) return AppService.SaveProfile(profile);
+  if (isTauri) return invoke<Profile>("save_profile", { profile });
   return saveMockProfile(profile);
 }
 
 export async function deleteProfile(id: string): Promise<void> {
-  if (isWails) return AppService.DeleteProfile(id);
+  if (isTauri) return invoke<void>("delete_profile", { id });
   mockStateValue.profiles = mockStateValue.profiles.filter((p) => p.id !== id);
 }
 
 export async function duplicateProfile(id: string): Promise<Profile> {
-  if (isWails) return AppService.DuplicateProfile(id);
+  if (isTauri) return invoke<Profile>("duplicate_profile", { id });
   const src = mockStateValue.profiles.find((p) => p.id === id);
   if (!src) throw new Error("配置不存在");
-  const clone: Profile = { ...src, id: crypto.randomUUID(), name: `${src.name} 副本`, proxies: src.proxies.map((p) => ({ ...p, id: crypto.randomUUID() })) };
+  const clone: Profile = {
+    ...src,
+    id: crypto.randomUUID(),
+    name: `${src.name} 副本`,
+    proxies: src.proxies.map((p) => ({ ...p, id: crypto.randomUUID() })),
+  };
   mockStateValue.profiles.push(clone);
   return clone;
 }
 
 export async function activateProfile(id: string): Promise<void> {
-  if (isWails) return AppService.ActivateProfile(id);
+  if (isTauri) return invoke<void>("activate_profile", { id });
   mockStateValue.activeProfileId = id;
 }
 
 export async function start(): Promise<void> {
-  if (isWails) return AppService.Start();
+  if (isTauri) return invoke<void>("start");
   mockStateValue.running = true;
   mockStateValue.status = "running";
 }
 
 export async function stop(): Promise<void> {
-  if (isWails) return AppService.Stop();
+  if (isTauri) return invoke<void>("stop");
   mockStateValue.running = false;
   mockStateValue.status = "stopped";
 }
 
 export async function restart(): Promise<void> {
-  if (isWails) return AppService.Restart();
+  if (isTauri) return invoke<void>("restart");
   mockStateValue.status = "running";
 }
 
 export async function getLogs(): Promise<LogEntry[]> {
-  if (isWails) return AppService.GetLogs();
+  if (isTauri) return invoke<LogEntry[]>("get_logs");
   return mockLogs();
 }
 
 export async function clearLogs(): Promise<void> {
-  if (isWails) return AppService.ClearLogs();
+  if (isTauri) return invoke<void>("clear_logs");
 }
 
 export async function validateProfile(profile: Profile): Promise<ValidationIssue[]> {
-  if (isWails) return AppService.ValidateProfile(profile);
+  if (isTauri) return invoke<ValidationIssue[]>("validate_profile", { profile });
   return [];
 }
 
 export async function updateSettings(settings: Settings): Promise<void> {
-  if (isWails) return AppService.UpdateSettings(settings);
+  if (isTauri) return invoke<void>("update_settings", { settings });
   mockStateValue.settings = settings;
 }
 
 export async function checkForUpdate(): Promise<RuntimeInfo> {
-  if (isWails) return AppService.CheckForUpdate();
-  return { ...mockStateValue.runtime, latestVersion: "0.61.1", updateAvailable: true };
+  if (isTauri) return invoke<RuntimeInfo>("check_for_update");
+  return { ...mockStateValue.runtime, latestVersion: "0.72.0", updateAvailable: true };
 }
 
 export async function installUpdate(): Promise<void> {
-  if (isWails) return AppService.InstallUpdate();
-  mockStateValue.runtime = { ...mockStateValue.runtime, installed: true, version: "0.61.1", latestVersion: "0.61.1", updateAvailable: false };
+  if (isTauri) return invoke<void>("install_update");
+  mockStateValue.runtime = {
+    ...mockStateValue.runtime,
+    installed: true,
+    version: "0.72.0",
+    latestVersion: "0.72.0",
+    updateAvailable: false,
+  };
 }
 
 export async function hideWindow(): Promise<void> {
-  if (isWails) return AppService.HideWindow();
+  if (isTauri) return invoke<void>("hide_window");
 }
 
 export async function showWindow(): Promise<void> {
-  if (isWails) return AppService.ShowWindow();
+  if (isTauri) return invoke<void>("show_window");
 }
 
 export async function quit(): Promise<void> {
-  if (isWails) return AppService.Quit();
+  if (isTauri) return invoke<void>("quit");
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+function subscribe<T>(event: string, cb: (payload: T) => void): Unsubscribe {
+  if (!isTauri) return () => {};
+  let unlisten: UnlistenFn | null = null;
+  let disposed = false;
+  listen<T>(event, (e) => {
+    if (e.payload) cb(e.payload);
+  }).then((fn) => {
+    if (disposed) fn();
+    else unlisten = fn;
+  });
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
 }
 
 export function onStateChange(cb: (state: AppState) => void): Unsubscribe {
-  if (!isWails) return () => {};
-  return Events.On("state:changed", (event) => {
-    if (event.data) cb(event.data as AppState);
-  });
+  return subscribe<AppState>("state:changed", cb);
 }
 
 export function onLogsBatch(cb: (logs: LogEntry[]) => void): Unsubscribe {
-  if (!isWails) return () => {};
-  return Events.On("logs:batch", (event) => {
-    if (event.data) cb(event.data as LogEntry[]);
-  });
+  return subscribe<LogEntry[]>("logs:batch", cb);
 }
 
 export function onUpdateProgress(cb: (progress: DownloadProgress) => void): Unsubscribe {
-  if (!isWails) return () => {};
-  return Events.On("update:progress", (event) => {
-    if (event.data) cb(event.data as DownloadProgress);
-  });
+  return subscribe<DownloadProgress>("update:progress", cb);
 }
 
-// Browser preview only. Production always uses the real Wails API above.
+// ---------------------------------------------------------------------------
+// Browser preview data (never used inside the Tauri shell)
+// ---------------------------------------------------------------------------
+
 const mockStateValue: AppState = {
   profiles: [
     {
@@ -146,8 +243,24 @@ const mockStateValue: AppState = {
       serverPort: 7000,
       token: "demo-token",
       proxies: [
-        { id: "p1", name: "SSH", type: core.ProxyType.ProxyTypeTCP, localIP: "127.0.0.1", localPort: 22, remotePort: 6022, customDomains: [] },
-        { id: "p2", name: "Web", type: core.ProxyType.ProxyTypeHTTP, localIP: "127.0.0.1", localPort: 8080, remotePort: 0, customDomains: ["home.example.com"] },
+        {
+          id: "p1",
+          name: "SSH",
+          type: "tcp",
+          localIP: "127.0.0.1",
+          localPort: 22,
+          remotePort: 6022,
+          customDomains: [],
+        },
+        {
+          id: "p2",
+          name: "Web",
+          type: "http",
+          localIP: "127.0.0.1",
+          localPort: 8080,
+          remotePort: 0,
+          customDomains: ["home.example.com"],
+        },
       ],
       createdAt: "2026-11-26T12:00:00Z",
       updatedAt: "2026-11-26T12:00:00Z",
@@ -159,7 +272,15 @@ const mockStateValue: AppState = {
       serverPort: 7000,
       token: "",
       proxies: [
-        { id: "p3", name: "RDP", type: core.ProxyType.ProxyTypeTCP, localIP: "127.0.0.1", localPort: 3389, remotePort: 6389, customDomains: [] },
+        {
+          id: "p3",
+          name: "RDP",
+          type: "tcp",
+          localIP: "127.0.0.1",
+          localPort: 3389,
+          remotePort: 6389,
+          customDomains: [],
+        },
       ],
       createdAt: "2026-11-26T12:00:00Z",
       updatedAt: "2026-11-26T12:00:00Z",
@@ -181,7 +302,7 @@ const mockStateValue: AppState = {
   runtime: {
     installed: false,
     version: "",
-    latestVersion: "0.61.1",
+    latestVersion: "0.72.0",
     path: "",
     updateAvailable: true,
     pid: 0,

@@ -7,13 +7,16 @@ Thumbs.db
 
 # 构建产物
 dist/
-build/
 bin/
 out/
 *.exe
 *.dll
 *.so
 *.dylib
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
 
 # 依赖与缓存
 node_modules/
@@ -33,14 +36,5 @@ temp/
 # 本地开发工具链
 .tools/
 .go-releases.json
-.scaffold/
 .task/
 frontend/dist/
-
-# 安装程序构建中间产物（由 scripts/build-setup.sh 生成）
-installer/payload/*.gz
-installer/rsrc.syso
-build/ios/xcode/overlay.json
-build/ios/xcode/gen/
-build/android/overlay.json
-build/android/gen/

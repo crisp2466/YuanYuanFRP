@@ -1,33 +1,45 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from "vue";
 import { Minus, Square, Copy, X } from "lucide-vue-next";
-import { Window } from "@wailsio/runtime";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { t } from "../i18n";
 
+const win = getCurrentWindow();
 const maximized = ref(false);
-
 let poll: ReturnType<typeof setInterval> | null = null;
 
 async function refreshMaximised() {
   try {
-    maximized.value = await Window.IsMaximised();
+    maximized.value = await win.isMaximized();
   } catch {
     /* ignore */
   }
 }
 
-function minimise() {
-  Window.Minimise();
+async function minimise() {
+  try {
+    await win.minimize();
+  } catch {
+    /* ignore */
+  }
 }
 
 async function toggleMaximise() {
-  Window.ToggleMaximise();
-  setTimeout(refreshMaximised, 120);
+  try {
+    await win.toggleMaximize();
+    setTimeout(refreshMaximised, 120);
+  } catch {
+    /* ignore */
+  }
 }
 
-function close() {
-  // Same behavior as the native close: hide to tray, keep running.
-  Window.Close();
+async function close() {
+  // Emits CloseRequested, which the Rust side turns into "hide to tray".
+  try {
+    await win.close();
+  } catch {
+    /* ignore */
+  }
 }
 
 onMounted(() => {
@@ -41,16 +53,20 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <header class="titlebar">
-    <div class="titlebar-brand">
-      <div class="titlebar-mark" aria-hidden="true"></div>
-      <span class="titlebar-title">{{ t("app.name") }}</span>
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="titlebar-brand" data-tauri-drag-region>
+      <div class="titlebar-mark" aria-hidden="true" data-tauri-drag-region></div>
+      <span class="titlebar-title" data-tauri-drag-region>{{ t("app.name") }}</span>
     </div>
     <div class="titlebar-controls">
       <button class="tb-btn" :title="t('titlebar.minimize')" @click="minimise">
         <Minus :size="16" />
       </button>
-      <button class="tb-btn" :title="maximized ? t('titlebar.restore') : t('titlebar.maximize')" @click="toggleMaximise">
+      <button
+        class="tb-btn"
+        :title="maximized ? t('titlebar.restore') : t('titlebar.maximize')"
+        @click="toggleMaximise"
+      >
         <Copy v-if="maximized" :size="13" />
         <Square v-else :size="13" />
       </button>
@@ -63,8 +79,6 @@ onUnmounted(() => {
 
 <style scoped>
 .titlebar {
-  --wails-draggable: drag;
-  -webkit-app-region: drag;
   height: 42px;
   flex: none;
   display: flex;
@@ -85,19 +99,19 @@ onUnmounted(() => {
   height: 18px;
   border-radius: 6px;
   background: radial-gradient(120% 120% at 30% 20%, var(--yy-primary), var(--yy-accent));
+  pointer-events: none;
 }
 .titlebar-title {
   font-size: 13px;
   font-weight: 600;
   color: var(--yy-text-muted);
   letter-spacing: 0.2px;
+  pointer-events: none;
 }
 .titlebar-controls {
   display: flex;
   align-items: center;
   height: 100%;
-  --wails-draggable: no-drag;
-  -webkit-app-region: no-drag;
 }
 .tb-btn {
   width: 46px;
