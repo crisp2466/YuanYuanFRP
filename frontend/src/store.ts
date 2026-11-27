@@ -33,9 +33,21 @@ export type View = "dashboard" | "tunnels" | "logs" | "settings";
 
 const maxLogs = 1000;
 
+function readCachedTheme(): "dark" | "light" {
+  try {
+    return localStorage.getItem("yy-theme") === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
 const state = reactive({
   loaded: false,
   appState: null as api.AppState | null,
+  /** 实际生效的主题，CSS 变量与 naive-ui 共同读取，避免两者不同步 */
+  resolvedTheme: readCachedTheme(),
+  /** 设置页切换主题时的即时预览值，持久化完成后清空 */
+  themeOverride: null as string | null,
   logs: [] as api.LogEntry[],
   logsPaused: false,
   pendingLogs: [] as api.LogEntry[],
@@ -57,13 +69,47 @@ const activeProfile = computed(() => {
   return s.profiles.find((p) => p.id === s.activeProfileId) ?? null;
 });
 
+function systemIsDark() {
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
+}
+
+function resolveTheme(theme: string): "dark" | "light" {
+  if (theme === "system") return systemIsDark() ? "dark" : "light";
+  return theme === "light" ? "light" : "dark";
+}
+
+/** 单一真源：同时更新 CSS 变量（data-theme）与 naive-ui 使用的 resolvedTheme。 */
 function applyTheme() {
-  const theme = state.appState?.settings.theme ?? "system";
-  let resolved = theme;
-  if (theme === "system") {
-    resolved = window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
+  const theme = state.themeOverride ?? state.appState?.settings.theme ?? "system";
+  const resolved = resolveTheme(theme);
   document.documentElement.setAttribute("data-theme", resolved);
+  state.resolvedTheme = resolved;
+  try {
+    localStorage.setItem("yy-theme", resolved);
+  } catch {
+    // 隐私模式下 localStorage 可能不可用，忽略即可
+  }
+}
+
+/**
+ * 主题属于「选了就该立刻看到」的设置：立即完整切换预览，并自动写入磁盘，
+ * 不需要用户再点「保存」；其他设置仍走 updateSettings。
+ */
+async function setTheme(theme: string) {
+  state.themeOverride = theme;
+  applyTheme();
+  const current = state.appState?.settings;
+  if (!current) return;
+  try {
+    await api.updateSettings({ ...current, theme });
+    if (state.appState) state.appState.settings.theme = theme;
+    state.themeOverride = null;
+    applyTheme();
+  } catch (err) {
+    state.themeOverride = null;
+    applyTheme();
+    fail(err);
+  }
 }
 
 function appendLogs(batch: api.LogEntry[]) {
@@ -101,6 +147,13 @@ async function init() {
   api.onLogsBatch((batch) => appendLogs(batch));
   api.onUpdateProgress((progress) => {
     state.download = progress;
+  });
+  // 「跟随系统」时响应 Windows 深浅色切换
+  const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+  mq?.addEventListener?.("change", () => {
+    if (!state.themeOverride && (state.appState?.settings.theme ?? "system") === "system") {
+      applyTheme();
+    }
   });
 }
 
@@ -313,6 +366,7 @@ export function useStore() {
     saveProxy,
     deleteProxy,
     toggleProxy,
+    setTheme,
     updateSettings,
     checkForUpdate,
     installUpdate,

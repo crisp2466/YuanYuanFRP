@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
     <title>YuanYuanFRP</title>
+    <script>
+      // 在首帧绘制前恢复上次主题，避免浅色模式启动时闪一下深色。
+      try {
+        document.documentElement.setAttribute(
+          "data-theme",
+          localStorage.getItem("yy-theme") || "dark"
+        );
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

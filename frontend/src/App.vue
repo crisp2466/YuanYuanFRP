@@ -19,12 +19,7 @@ onMounted(() => {
   store.init();
 });
 
-const isDark = computed(() => {
-  const theme = state.appState?.settings.theme ?? "system";
-  if (theme === "dark") return true;
-  if (theme === "light") return false;
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
-});
+const isDark = computed(() => state.resolvedTheme === "dark");
 
 const themeOverrides = computed<GlobalThemeOverrides>(() => ({
   common: {

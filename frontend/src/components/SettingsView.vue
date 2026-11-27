@@ -11,23 +11,22 @@ const { state } = store;
 
 const form = ref<api.Settings | null>(null);
 
+// 只在首次拿到后端设置时初始化草稿；主题自动保存会推送新 state，
+// 若每次都重置 form 会清掉用户尚未保存的其他改动。
 watch(
   () => state.appState?.settings,
   (settings) => {
-    if (settings) form.value = JSON.parse(JSON.stringify(settings));
+    if (settings && !form.value) form.value = JSON.parse(JSON.stringify(settings));
   },
   { immediate: true },
 );
 
+// 主题：选了就完整生效（CSS 变量 + naive-ui）并自动持久化，不必点保存。
 watch(
   () => form.value?.theme,
   (theme) => {
     if (!theme) return;
-    let resolved = theme;
-    if (theme === "system") {
-      resolved = window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-    }
-    document.documentElement.setAttribute("data-theme", resolved);
+    if (theme !== state.appState?.settings.theme) store.setTheme(theme);
   },
 );
 
@@ -62,7 +61,7 @@ function save() {
 </script>
 
 <template>
-  <div class="settings-grid">
+  <div v-if="form" class="settings-grid">
     <div class="settings-header">
       <div class="settings-tip">{{ t("settings.tip") }}</div>
       <n-button type="primary" :loading="state.busy" @click="save">{{ t("common.save") }}</n-button>
