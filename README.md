@@ -98,7 +98,7 @@ cargo tauri build                   # 产出安装包与免安装 exe
 │   │   ├── commands.rs        # 暴露给前端的 Tauri 命令
 │   │   ├── app.rs             # 共享状态（store / runner / updater / logs）
 │   │   ├── types.rs           # 数据模型（camelCase over the bridge）
-│   │   ├── store.rs           # 配置持久化（%APPDATA%\YuanYuanFRP）
+│   │   ├── store.rs           # 配置持久化（%APPDATA%\cn.yuanyuan.frp）
 │   │   ├── runner.rs          # frpc 进程生命周期
 │   │   ├── loghub.rs          # 日志环形缓冲 + 批量推送
 │   │   ├── update.rs          # frpc 下载/校验/解压（多镜像回退）
@@ -118,10 +118,10 @@ cargo tauri build                   # 产出安装包与免安装 exe
 
 | 路径 | 内容 |
 |---|---|
-| `%APPDATA%\YuanYuanFRP\profiles.json` | 所有配置组 |
-| `%APPDATA%\YuanYuanFRP\settings.json` | 应用设置 |
-| `%APPDATA%\YuanYuanFRP\active.json` | 当前激活的配置 |
-| `%APPDATA%\YuanYuanFRP\toml\<id>.toml` | 运行时生成的 frpc 配置 |
+| `%APPDATA%\cn.yuanyuan.frp\profiles.json` | 所有配置组 |
+| `%APPDATA%\cn.yuanyuan.frp\settings.json` | 应用设置 |
+| `%APPDATA%\cn.yuanyuan.frp\active.json` | 当前激活的配置 |
+| `%APPDATA%\cn.yuanyuan.frp\toml\<id>.toml` | 运行时生成的 frpc 配置 |
 | `<安装目录>\bin\frpc.exe` | 托管的 frpc 二进制 |
 
 ---
@@ -132,6 +132,7 @@ cargo tauri build                   # 产出安装包与免安装 exe
 
 - ✅ 创建桌面快捷方式
 - ✅ 创建开始菜单项
+- ✅ 卸载时勾选「删除应用程序数据」可清除配置与 frpc 缓存（旧版数据会自动迁移到新目录）
 - ⚠️ Windows 安全中心排除项：安装后自动尝试添加（需要管理员权限；per-user 安装不提权，失败会被静默忽略，不影响使用）
 
 ---

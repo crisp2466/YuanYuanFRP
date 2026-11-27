@@ -1,5 +1,6 @@
 //! Persistent storage for profiles, settings and the active selection.
-//! Files live under `%APPDATA%\YuanYuanFRP`.
+//! Files live under `%APPDATA%\cn.yuanyuan.frp` (the bundle id, which the
+//! NSIS uninstaller's "Delete app data" checkbox also clears).
 
 use std::path::{Path, PathBuf};
 

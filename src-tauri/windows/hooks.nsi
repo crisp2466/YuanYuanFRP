@@ -18,4 +18,15 @@
 !macro NSIS_HOOK_POSTUNINSTALL
   nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "try { Remove-MpPreference -ExclusionPath $\"$INSTDIR$\" -ErrorAction SilentlyContinue } catch { }"'
   Pop $0
+
+  ; The stock uninstaller already removes $APPDATA\${BUNDLEID} (cn.yuanyuan.frp)
+  ; when "Delete app data" is checked — that is where config now lives.
+  ; Older builds used YuanYuanFRP as the folder name; migration copies data to
+  ; the new location without removing the source, so clean up any leftover
+  ; legacy folders here as well.
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    SetShellVarContext current
+    RmDir /r "$APPDATA\YuanYuanFRP"
+  ${EndIf}
 !macroend

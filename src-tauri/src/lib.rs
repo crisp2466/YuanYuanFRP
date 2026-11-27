@@ -33,9 +33,38 @@ fn app_icon() -> tauri::image::Image<'static> {
 }
 
 fn config_dir() -> std::path::PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("YuanYuanFRP")
+    let root = dirs::config_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+    let target = root.join("cn.yuanyuan.frp");
+    let legacy = root.join("YuanYuanFRP");
+
+    // Tauri's NSIS uninstaller deletes `$APPDATA\<bundle id>` when the user
+    // checks "Delete app data". Earlier builds used a custom folder name, so
+    // the checkbox never touched our config. Move existing data to the
+    // standard location to make that option actually work.
+    if !target.exists() && legacy.exists() {
+        if std::fs::rename(&legacy, &target).is_err() {
+            copy_tree(&legacy, &target);
+        }
+    }
+    let _ = std::fs::create_dir_all(&target);
+    target
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    if std::fs::create_dir_all(to).is_err() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(from) {
+        for entry in entries.flatten() {
+            let src = entry.path();
+            let dst = to.join(entry.file_name());
+            if src.is_dir() {
+                copy_tree(&src, &dst);
+            } else {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+    }
 }
 
 fn app_dir() -> std::path::PathBuf {
