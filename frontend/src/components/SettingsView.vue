@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch, computed } from "vue";
+import { ref, watch, computed, onMounted } from "vue";
 import { NCard, NSelect, NSwitch, NButton, NProgress } from "naive-ui";
 import { RefreshCw, Download } from "lucide-vue-next";
+import { getVersion } from "@tauri-apps/api/app";
 import { useStore } from "../store";
 import { t } from "../i18n";
 import * as api from "../api";
@@ -10,6 +11,15 @@ const store = useStore();
 const { state } = store;
 
 const form = ref<api.Settings | null>(null);
+const appVersion = ref("");
+
+onMounted(async () => {
+  try {
+    appVersion.value = await getVersion();
+  } catch {
+    appVersion.value = "";
+  }
+});
 
 // 只在首次拿到后端设置时初始化草稿；主题自动保存会推送新 state，
 // 若每次都重置 form 会清掉用户尚未保存的其他改动。
@@ -173,6 +183,30 @@ function save() {
             />
             <div v-if="state.download.stage === 'error'" class="download-error">{{ state.download.error }}</div>
           </div>
+        </div>
+      </div>
+    </n-card>
+
+    <n-card :title="t('settings.about')" size="small" :bordered="false" class="settings-card settings-card--wide">
+      <div class="about-panel">
+        <div class="about-brand">
+          <img class="about-logo" src="/icon.png" alt="" draggable="false" />
+          <div class="about-info">
+            <div class="about-name">
+              <span>{{ t("app.name") }}</span>
+              <span class="about-version">v{{ appVersion || "—" }}</span>
+            </div>
+            <div class="about-desc">{{ t("settings.aboutDesc") }}</div>
+            <div class="about-meta">{{ t("settings.copyright") }}</div>
+          </div>
+        </div>
+        <div class="about-actions">
+          <n-button size="small" @click="store.openLegal('privacy')">
+            {{ t("settings.privacy") }}
+          </n-button>
+          <n-button size="small" @click="store.openLegal('licenses')">
+            {{ t("settings.licenses") }}
+          </n-button>
         </div>
       </div>
     </n-card>

@@ -9,6 +9,7 @@ import LogsView from "./components/LogsView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ProfileModal from "./components/ProfileModal.vue";
 import ProxyModal from "./components/ProxyModal.vue";
+import LegalModal from "./components/LegalModal.vue";
 import { useStore } from "./store";
 import { t } from "./i18n";
 
@@ -80,6 +81,14 @@ const topbarTitle = computed(() => {
         :is-new="state.proxyIsNew"
         @save="store.saveProxy"
         @close="state.proxyModalOpen = false"
+      />
+      <LegalModal
+        :open="state.legalOpen"
+        :consent="state.legalConsent"
+        :initial-tab="state.legalTab"
+        @close="store.closeLegal"
+        @agree="store.acceptLegal"
+        @decline="store.declineLegal"
       />
     </n-message-provider>
   </n-config-provider>

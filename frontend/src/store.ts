@@ -2,6 +2,7 @@ import { reactive, computed } from "vue";
 import { createDiscreteApi } from "naive-ui";
 import * as api from "./api";
 import { setLanguage } from "./i18n";
+import { LEGAL_VERSION, type LegalTab } from "./legal";
 
 const { message } = createDiscreteApi(["message"]);
 
@@ -41,6 +42,16 @@ function readCachedTheme(): "dark" | "light" {
   }
 }
 
+function readLegalAccepted(): boolean {
+  try {
+    return localStorage.getItem("yy-legal-accepted") === LEGAL_VERSION;
+  } catch {
+    return true;
+  }
+}
+
+const legalAccepted = readLegalAccepted();
+
 const state = reactive({
   loaded: false,
   appState: null as api.AppState | null,
@@ -61,6 +72,10 @@ const state = reactive({
   proxyProfileId: "",
   busy: false,
   download: null as api.DownloadProgress | null,
+  legalAccepted,
+  legalOpen: !legalAccepted,
+  legalConsent: !legalAccepted,
+  legalTab: "privacy" as LegalTab,
 });
 
 const activeProfile = computed(() => {
@@ -159,6 +174,34 @@ async function init() {
 
 function setView(view: View) {
   state.view = view;
+}
+
+function openLegal(tab: LegalTab = "privacy") {
+  state.legalTab = tab;
+  state.legalConsent = false;
+  state.legalOpen = true;
+}
+
+function closeLegal() {
+  if (state.legalConsent) return;
+  state.legalOpen = false;
+}
+
+function acceptLegal() {
+  try {
+    localStorage.setItem("yy-legal-accepted", LEGAL_VERSION);
+  } catch {}
+  state.legalAccepted = true;
+  state.legalConsent = false;
+  state.legalOpen = false;
+}
+
+async function declineLegal() {
+  try {
+    await api.quit();
+  } catch (err) {
+    fail(err);
+  }
 }
 
 function openProfileNew() {
@@ -349,6 +392,10 @@ export function useStore() {
     init,
     refresh,
     setView,
+    openLegal,
+    closeLegal,
+    acceptLegal,
+    declineLegal,
     openProfileNew,
     openProfileEdit,
     saveProfile,
