@@ -52,6 +52,10 @@ pub struct ProxyConfig {
     pub remote_port: u16,
     #[serde(default, deserialize_with = "null_to_default")]
     pub custom_domains: Vec<String>,
+    /// A disabled tunnel is kept in the profile but omitted from the generated
+    /// frpc config, so it is not published when frpc starts.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

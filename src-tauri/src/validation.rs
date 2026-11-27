@@ -64,6 +64,11 @@ pub fn validate_profile(
 
     let mut seen: Vec<String> = Vec::new();
     for (i, proxy) in profile.proxies.iter().enumerate() {
+        // Disabled tunnels are not part of the generated config, so their
+        // fields (and names) do not need to be valid.
+        if proxy.disabled {
+            continue;
+        }
         let prefix = format!("proxies[{}]", i);
 
         let proxy_name = proxy.name.trim();

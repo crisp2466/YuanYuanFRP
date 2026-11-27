@@ -212,6 +212,7 @@ function openProxyNew(profileId: string) {
     localPort: 8080,
     remotePort: 6000,
     customDomains: [],
+    disabled: false,
   };
   state.proxyIsNew = true;
   state.proxyModalOpen = true;
@@ -245,6 +246,16 @@ async function deleteProxy(profileId: string, proxyId: string) {
   await saveProfile(profile);
 }
 
+/** Enables/disables a tunnel; a disabled one is left out of the frpc config. */
+async function toggleProxy(profileId: string, proxyId: string, disabled: boolean) {
+  const profile = state.appState?.profiles.find((p) => p.id === profileId);
+  if (!profile) return;
+  const proxy = profile.proxies.find((p) => p.id === proxyId);
+  if (!proxy) return;
+  proxy.disabled = disabled;
+  await saveProfile(profile);
+}
+
 async function updateSettings(settings: api.Settings) {
   await act(async () => {
     await api.updateSettings(settings);
@@ -266,6 +277,15 @@ async function installUpdate() {
     fail(err);
   } finally {
     state.busy = false;
+  }
+}
+
+/** Opens (or reveals) the frpc TOML generated for the active profile. */
+async function openConfigFile(reveal = false) {
+  try {
+    await api.openConfigFile(activeProfile.value?.id ?? "", reveal);
+  } catch (err) {
+    fail(err);
   }
 }
 
@@ -292,8 +312,10 @@ export function useStore() {
     openProxyEdit,
     saveProxy,
     deleteProxy,
+    toggleProxy,
     updateSettings,
     checkForUpdate,
     installUpdate,
+    openConfigFile,
   };
 }

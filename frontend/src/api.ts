@@ -15,6 +15,7 @@ export interface ProxyConfig {
   localPort: number;
   remotePort: number;
   customDomains: string[];
+  disabled: boolean;
 }
 
 export interface Profile {
@@ -199,6 +200,12 @@ export async function quit(): Promise<void> {
   if (isTauri) return invoke<void>("quit");
 }
 
+/** Opens (or reveals) the frpc TOML generated for a profile. */
+export async function openConfigFile(profileId: string, reveal = false): Promise<string> {
+  if (isTauri) return invoke<string>("open_config_file", { profileId, reveal });
+  return "(browser preview) toml/<profile-id>.toml";
+}
+
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
@@ -252,6 +259,7 @@ const mockStateValue: AppState = {
           localPort: 22,
           remotePort: 6022,
           customDomains: [],
+          disabled: false,
         },
         {
           id: "p2",
@@ -261,6 +269,7 @@ const mockStateValue: AppState = {
           localPort: 8080,
           remotePort: 0,
           customDomains: ["home.example.com"],
+          disabled: false,
         },
       ],
       createdAt: "2026-11-26T12:00:00Z",
@@ -281,6 +290,7 @@ const mockStateValue: AppState = {
           localPort: 3389,
           remotePort: 6389,
           customDomains: [],
+          disabled: false,
         },
       ],
       createdAt: "2026-11-26T12:00:00Z",

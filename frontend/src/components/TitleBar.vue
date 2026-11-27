@@ -55,7 +55,7 @@ onUnmounted(() => {
 <template>
   <header class="titlebar" data-tauri-drag-region>
     <div class="titlebar-brand" data-tauri-drag-region>
-      <div class="titlebar-mark" aria-hidden="true" data-tauri-drag-region></div>
+      <img class="titlebar-mark" src="/icon.png" alt="" data-tauri-drag-region />
       <span class="titlebar-title" data-tauri-drag-region>{{ t("app.name") }}</span>
     </div>
     <div class="titlebar-controls">
@@ -95,10 +95,10 @@ onUnmounted(() => {
   gap: 9px;
 }
 .titlebar-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
-  background: radial-gradient(120% 120% at 30% 20%, var(--yy-primary), var(--yy-accent));
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  object-fit: contain;
   pointer-events: none;
 }
 .titlebar-title {

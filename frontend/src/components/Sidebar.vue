@@ -28,7 +28,7 @@ function statusClass(id: string) {
 <template>
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true"></div>
+      <img class="brand-mark" src="/icon.png" alt="" />
       <div class="brand-name">{{ t("app.name") }}</div>
     </div>
 

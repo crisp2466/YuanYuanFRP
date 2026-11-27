@@ -34,6 +34,10 @@ pub fn render_toml(profile: &Profile) -> String {
     let _ = writeln!(out, "log.disablePrintColor = true\n");
 
     for proxy in &profile.proxies {
+        // Disabled tunnels stay in the profile but are never published.
+        if proxy.disabled {
+            continue;
+        }
         out.push_str("[[proxies]]\n");
         let _ = writeln!(out, "name = {}", tq(&proxy.name));
         let _ = writeln!(out, "type = {}", tq(&proxy.proxy_type));

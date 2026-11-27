@@ -22,6 +22,16 @@ use tauri::{Emitter, Manager, WindowEvent};
 use app::App;
 use types::{DownloadProgress, STATUS_RUNNING};
 
+/// Decodes the app logo compiled into the binary. Frameless windows do not pick
+/// up the exe's icon resource reliably, so the window and tray icons must be
+/// set explicitly instead of depending on `default_window_icon()`.
+fn app_icon() -> tauri::image::Image<'static> {
+    // 32x32 is the native size Windows expects for WM_SETICON / tray icons;
+    // upscaling a 512px PNG to an HICON can be ignored by the shell.
+    tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
+        .expect("embedded app icon must be a valid PNG")
+}
+
 fn config_dir() -> std::path::PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -55,6 +65,8 @@ pub fn run() {
             });
 
             if let Some(window) = app.get_webview_window("main") {
+                // Taskbar / Alt-Tab icon for the frameless window.
+                let _ = window.set_icon(app_icon());
                 if !settings.start_minimized {
                     let _ = window.show();
                     let _ = window.set_focus();
@@ -93,6 +105,7 @@ pub fn run() {
             commands::hide_window,
             commands::show_window,
             commands::quit,
+            commands::open_config_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -135,9 +148,9 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
+    // Use the same embedded logo as the window so the tray never falls back to
+    // a blank/default icon when no runtime default window icon is available.
+    builder = builder.icon(app_icon());
     builder.build(app)?;
     Ok(())
 }

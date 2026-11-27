@@ -199,3 +199,71 @@ pub async fn quit(app: AppHandle) -> Result<(), String> {
     app.exit(0);
     Ok(())
 }
+
+/// Regenerates the frpc TOML for a profile and opens it. With `reveal = true`
+/// the file is selected in the file manager instead of being opened as text.
+/// Returns the absolute path so callers can surface it if needed.
+#[tauri::command]
+pub async fn open_config_file(
+    state: State<'_, Arc<App>>,
+    profile_id: String,
+    reveal: bool,
+) -> Result<String, String> {
+    let (profile, config_root) = {
+        let store = state.store.lock().await;
+        let profile = if profile_id.is_empty() {
+            store.active_profile()
+        } else {
+            store.find_profile(&profile_id).cloned()
+        }
+        .ok_or_else(|| "请先选择一个配置".to_string())?;
+        (profile, store.dir().to_path_buf())
+    };
+
+    // Always rewrite so the file matches the current form (including any
+    // tunnels the user has disabled) rather than a stale previous run.
+    let path = crate::toml::write_toml(&profile, &config_root.join("toml"))
+        .map_err(|e| format!("写入配置文件失败: {}", e))?;
+
+    launch_config_file(&path, reveal)?;
+    Ok(path)
+}
+
+/// Opens a generated config with a predictable viewer, or reveals it in the
+/// file manager. Only OS-builtin programs are used, so no extra capability or
+/// plugin is required and no console window flashes on Windows.
+fn launch_config_file(path: &str, reveal: bool) -> Result<(), String> {
+    let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+        if reveal {
+            (
+                "explorer.exe",
+                vec![format!("/select,{}", path.replace('/', "\\"))],
+            )
+        } else {
+            // .toml has no default association on most Windows installs, so
+            // `cmd /C start` would pop the "Open with" dialog. Notepad is
+            // always present and shows the config immediately.
+            ("notepad.exe", vec![path.to_string()])
+        }
+    } else if cfg!(target_os = "macos") {
+        if reveal {
+            ("open", vec!["-R".into(), path.into()])
+        } else {
+            ("open", vec![path.into()])
+        }
+    } else if reveal {
+        let parent = std::path::Path::new(path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| ".".into());
+        ("xdg-open", vec![parent])
+    } else {
+        ("xdg-open", vec![path.into()])
+    };
+
+    std::process::Command::new(program)
+        .args(&args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开配置文件: {}", e))
+}
