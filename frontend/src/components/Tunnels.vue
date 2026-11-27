@@ -16,7 +16,7 @@ const enabledCount = computed(() => proxies.value.filter((p) => !p.disabled).len
   <div class="section">
     <div class="section-header">
       <div class="section-title">
-        {{ t("tunnels.title") }}
+        {{ t("tunnels.list") }}
         <span v-if="proxies.length" class="section-count">
           {{ enabledCount }}/{{ proxies.length }} {{ t("tunnels.enabledSuffix") }}
         </span>
@@ -58,7 +58,7 @@ const enabledCount = computed(() => proxies.value.filter((p) => !p.disabled).len
         <div>{{ t("tunnels.local") }}</div>
         <div>{{ t("tunnels.remote") }}</div>
         <div>{{ t("tunnels.domains") }}</div>
-        <div></div>
+        <div>{{ t("tunnels.actions") }}</div>
       </div>
       <div
         v-for="proxy in proxies"
