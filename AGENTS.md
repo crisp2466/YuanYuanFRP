@@ -6,7 +6,7 @@ YuanYuanFRP 是一个**界面美观、资源占用低**的 FRP（Fast Reverse Pr
 基于 **Tauri 2（Rust 后端）+ Vue 3 + TypeScript**。
 
 它不内置、不重新编译 frp 本体，而是**调用外部官方 `frpc` 可执行文件**，并通过内置的
-更新器自动下载最新版 `frpc`。frpc 二进制存放在安装目录下的 `frpc/`（主程序 exe 同目录）。
+更新器自动下载最新版 `frpc`。frpc 二进制存放在安装目录下的 `bin/`（主程序 exe 同目录）。
 
 > 设计原则：**不做"把 frp 库嵌入客户端"的方案**；frpc 作为独立进程运行，客户端只负责
 > 配置生成、进程管理与日志转发。这样既保持体积小，也方便跟随官方发布节奏更新。
@@ -101,7 +101,7 @@ cd src-tauri && cargo tauri build
 【定位与约束】
 - 后端 Rust（src-tauri/），前端 Vue 3 + TypeScript + Vite（frontend/）。
 - 不要用 Rust/Go 库内嵌 frp；frpc 作为外部官方二进制运行，
-  由 update.rs 自动下载更新，存放在主程序 exe 同目录的 frpc/ 下。
+  由 update.rs 自动下载更新，存放在主程序 exe 同目录的 bin/ 下。
 - 界面要求美观、资源占用低；默认深色主题，无边框自绘标题栏。
 
 【核心模块】

@@ -123,11 +123,13 @@ impl App {
 
         let frpc_path = {
             let updater = self.updater.lock().await;
+            if !updater.is_installed() {
+                return Err("frpc 未安装，请先点「立即安装」下载".into());
+            }
+            // Fail early with a readable reason instead of a silent exit.
+            updater.verify_binary().await?;
             updater.binary_path()
         };
-        if !frpc_path.exists() {
-            return Err("frpc 未安装，请先点「立即安装」下载".into());
-        }
 
         self.user_stopped.store(false, Ordering::SeqCst);
         self.runner.start(&profile, &store_dir, &frpc_path).await?;

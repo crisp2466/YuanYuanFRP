@@ -37,6 +37,31 @@ pub fn trim_v(tag: &str) -> String {
     tag.trim().trim_start_matches('v').to_string()
 }
 
+fn frpc_file_name() -> &'static str {
+    if cfg!(windows) {
+        "frpc.exe"
+    } else {
+        "frpc"
+    }
+}
+
+/// Older builds kept frpc in `frpc/`. Copy it into the new `bin/` location so
+/// existing installs keep working without re-downloading.
+fn migrate_legacy_binary(app_dir: &Path, new_dir: &Path) {
+    let legacy = app_dir.join("frpc").join(frpc_file_name());
+    let target = new_dir.join(frpc_file_name());
+    if target.exists() || !legacy.exists() {
+        return;
+    }
+    if std::fs::create_dir_all(new_dir).is_err() {
+        return;
+    }
+    if std::fs::copy(&legacy, &target).is_ok() {
+        // The legacy directory is left in place; it is harmless and the user
+        // may still be running that copy.
+    }
+}
+
 fn os_name() -> &'static str {
     if cfg!(windows) {
         "windows"
@@ -67,11 +92,17 @@ fn archive_suffix() -> &'static str {
 
 impl Updater {
     pub fn new(app_dir: &Path) -> Self {
-        Self {
-            dir: app_dir.join("frpc"),
+        // Stored under bin/ rather than frpc/: some security suites block
+        // execution from a directory literally named "frpc" (the process then
+        // exits silently with status 0), which looked like a corrupt download.
+        let dir = app_dir.join("bin");
+        let me = Self {
+            dir: dir.clone(),
             source: FRPC_SOURCE_GHPROXY.to_string(),
             latest: String::new(),
-        }
+        };
+        migrate_legacy_binary(app_dir, &dir);
+        me
     }
 
     pub fn set_source(&mut self, source: &str) {
@@ -93,6 +124,35 @@ impl Updater {
         std::fs::metadata(self.binary_path())
             .map(|m| m.len() > 0)
             .unwrap_or(false)
+    }
+
+    /// Confirms the binary really runs and returns its version.
+    ///
+    /// An anti-virus suite can let the process start but block it silently: the
+    /// exit status is 0 and nothing is printed. Without this probe the UI would
+    /// only ever say "error", with no hint about the cause.
+    pub async fn verify_binary(&self) -> Result<String, String> {
+        let path = self.binary_path();
+        if !path.exists() {
+            return Err("frpc 未安装".into());
+        }
+        let output = tokio::process::Command::new(&path)
+            .arg("-v")
+            .output()
+            .await
+            .map_err(|e| format!("frpc 无法执行: {}", e))?;
+
+        let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        let text = text.trim().to_string();
+
+        if text.is_empty() {
+            return Err(format!(
+                "frpc 无法运行（路径 {} 可能被安全软件拦截），请尝试重新安装到其他目录",
+                path.display()
+            ));
+        }
+        Ok(extract_version(&text).unwrap_or(text))
     }
 
     /// Runs `frpc -v` and extracts the version string.

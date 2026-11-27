@@ -122,7 +122,7 @@ cargo tauri build                   # 产出安装包与免安装 exe
 | `%APPDATA%\YuanYuanFRP\settings.json` | 应用设置 |
 | `%APPDATA%\YuanYuanFRP\active.json` | 当前激活的配置 |
 | `%APPDATA%\YuanYuanFRP\toml\<id>.toml` | 运行时生成的 frpc 配置 |
-| `<安装目录>\frpc\frpc.exe` | 托管的 frpc 二进制 |
+| `<安装目录>\bin\frpc.exe` | 托管的 frpc 二进制 |
 
 ---
 
