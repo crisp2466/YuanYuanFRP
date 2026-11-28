@@ -5,7 +5,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { t } from "../i18n";
 import { isTauriApp } from "../api";
 
-const win = isTauriApp() ? getCurrentWindow() : null;
+const props = defineProps<{ nativeControls: boolean }>();
+
+const win = isTauriApp() && !props.nativeControls ? getCurrentWindow() : null;
 const maximized = ref(false);
 let poll: ReturnType<typeof setInterval> | null = null;
 
@@ -81,36 +83,42 @@ onUnmounted(() => {
 
 <style scoped>
 .titlebar {
-  height: 42px;
-  flex: none;
+  grid-area: titlebar;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding-left: 14px;
+  min-width: 0;
   background: var(--yy-bg-sunken);
   border-bottom: 1px solid var(--yy-border);
   user-select: none;
 }
 .titlebar-brand {
+  flex: 1;
   display: flex;
   align-items: center;
-  gap: 9px;
+  align-self: stretch;
+  gap: 10px;
+  min-width: 0;
+  padding-inline: var(--yy-content-padding);
 }
 .titlebar-mark {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
   object-fit: contain;
   pointer-events: none;
 }
 .titlebar-title {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 550;
   color: var(--yy-text-muted);
-  letter-spacing: 0.2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   pointer-events: none;
 }
 .titlebar-controls {
+  flex: none;
   display: flex;
   align-items: center;
   height: 100%;

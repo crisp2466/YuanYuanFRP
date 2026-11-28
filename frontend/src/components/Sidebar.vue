@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { nextTick, ref } from "vue";
 import {
   Activity,
   CircleMinus,
   Copy,
   Ellipsis,
-  LayoutDashboard,
-  Network,
   Pencil,
   Plus,
   ScrollText,
@@ -14,34 +12,35 @@ import {
   Trash2,
 } from "lucide-vue-next";
 import { NPopover, NPopconfirm } from "naive-ui";
-import { useStore, type View } from "../store";
+import { useStore } from "../store";
 import { t } from "../i18n";
 
 const store = useStore();
-const { state, activeProfile, processes } = store;
-const profiles = computed(() => state.appState?.profiles ?? []);
+const { state, profiles, activeProfile, processes } = store;
 const menuProfileId = ref("");
 const addProfileButton = ref<HTMLButtonElement | null>(null);
-const pages: { view: View; icon: typeof LayoutDashboard }[] = [
-  { view: "dashboard", icon: LayoutDashboard },
-  { view: "tunnels", icon: Network },
+const pages = [
   { view: "processes", icon: Activity },
   { view: "logs", icon: ScrollText },
   { view: "settings", icon: Settings },
-];
+] as const;
 
 function endpoint(address: string, port: number) {
   const host = address.includes(":") && !address.startsWith("[") ? "[" + address + "]" : address;
   return host + ":" + port;
 }
 
-function selected(id: string) {
+function isActiveProfile(id: string) {
   return activeProfile.value?.id === id;
+}
+
+function isCurrentProfile(id: string) {
+  return state.view === "profile" && isActiveProfile(id);
 }
 
 function profileStatus(id: string) {
   const process = processes.value.find((item) => item.profileId === id);
-  return process?.reconnecting ? "reconnecting" : process?.status ?? (selected(id) ? "stopped" : undefined);
+  return process?.reconnecting ? "reconnecting" : process?.status ?? (isCurrentProfile(id) ? "stopped" : undefined);
 }
 
 function profileRunning(id: string) {
@@ -85,21 +84,7 @@ async function deleteProfile(id: string) {
 </script>
 
 <template>
-  <aside class="sidebar">
-    <nav class="sidebar-nav" :aria-label="t('nav.main')">
-      <button
-        v-for="page in pages"
-        :key="page.view"
-        type="button"
-        class="nav-item"
-        :aria-current="state.view === page.view ? 'page' : undefined"
-        @click="store.setView(page.view)"
-      >
-        <component :is="page.icon" :size="17" :stroke-width="1.8" aria-hidden="true" />
-        <span>{{ t("nav." + page.view) }}</span>
-      </button>
-    </nav>
-
+  <nav class="sidebar" :aria-label="t('nav.main')">
     <section class="sidebar-profiles" aria-labelledby="profiles-heading">
       <div class="sidebar-section-header">
         <h2 id="profiles-heading">{{ t("profiles.title") }}</h2>
@@ -115,14 +100,13 @@ async function deleteProfile(id: string) {
           <Plus :size="17" :stroke-width="1.8" aria-hidden="true" />
         </button>
       </div>
-      <p v-if="state.loaded && !profiles.length" class="profile-empty">{{ t("profiles.empty") }}</p>
-      <ul v-else class="profile-list">
-        <li v-for="profile in profiles" :key="profile.id" class="profile-row" :class="{ selected: selected(profile.id) }">
+      <ul v-if="profiles.length" class="profile-list">
+        <li v-for="profile in profiles" :key="profile.id" class="profile-row" :class="{ selected: isCurrentProfile(profile.id) }">
           <button
             :id="'profile-select-' + profile.id"
             type="button"
             class="profile-select"
-            :aria-pressed="selected(profile.id)"
+            :aria-current="isCurrentProfile(profile.id) ? 'page' : undefined"
             :disabled="state.busy"
             @click="store.activateProfile(profile.id)"
           >
@@ -187,7 +171,7 @@ async function deleteProfile(id: string) {
                 <Copy :size="15" aria-hidden="true" /> {{ t("common.duplicate") }}
               </button>
               <button
-                v-if="selected(profile.id)"
+                v-if="isActiveProfile(profile.id)"
                 type="button"
                 class="menu-button"
                 :disabled="state.busy"
@@ -208,8 +192,8 @@ async function deleteProfile(id: string) {
                   <button
                     type="button"
                     class="menu-button menu-button-danger"
-                    :title="selected(profile.id) ? t('profiles.deselectBeforeDeleting') : undefined"
-                    :disabled="state.busy || selected(profile.id) || profileRunning(profile.id)"
+                    :title="isActiveProfile(profile.id) ? t('profiles.deselectBeforeDeleting') : undefined"
+                    :disabled="state.busy || isActiveProfile(profile.id) || profileRunning(profile.id)"
                   >
                     <Trash2 :size="15" aria-hidden="true" /> {{ t("common.delete") }}
                   </button>
@@ -220,6 +204,29 @@ async function deleteProfile(id: string) {
           </n-popover>
         </li>
       </ul>
+      <button
+        v-else-if="state.loaded"
+        type="button"
+        class="profile-list-empty"
+        :aria-current="state.view === 'profile' ? 'page' : undefined"
+        @click="store.setView('profile')"
+      >
+        {{ t("profiles.empty") }}
+      </button>
     </section>
-  </aside>
+    <div class="sidebar-nav">
+      <button
+        v-for="page in pages"
+        :key="page.view"
+        type="button"
+        class="nav-item"
+        :aria-current="state.view === page.view ? 'page' : undefined"
+        :disabled="!state.loaded"
+        @click="store.setView(page.view)"
+      >
+        <component :is="page.icon" :size="16" :stroke-width="1.8" aria-hidden="true" />
+        <span>{{ t("nav." + page.view) }}</span>
+      </button>
+    </div>
+  </nav>
 </template>

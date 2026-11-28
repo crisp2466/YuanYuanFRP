@@ -1,22 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
-import { NConfigProvider, NMessageProvider, darkTheme, type GlobalThemeOverrides } from "naive-ui";
+import { NButton, NConfigProvider, NMessageProvider, darkTheme, type GlobalThemeOverrides } from "naive-ui";
+import { FileCode } from "lucide-vue-next";
 import TitleBar from "./components/TitleBar.vue";
 import Sidebar from "./components/Sidebar.vue";
 import Dashboard from "./components/Dashboard.vue";
-import Tunnels from "./components/Tunnels.vue";
 import ProcessesView from "./components/ProcessesView.vue";
 import LogsView from "./components/LogsView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ProfileModal from "./components/ProfileModal.vue";
 import ProxyModal from "./components/ProxyModal.vue";
 import LegalModal from "./components/LegalModal.vue";
+import { isTauriApp } from "./api";
 import { useStore } from "./store";
 import { t } from "./i18n";
 
 const store = useStore();
-const { state } = store;
-const proxyProfile = computed(() => state.appState?.profiles.find((p) => p.id === state.proxyProfileId) ?? null);
+const { state, profiles, activeProfile } = store;
+const nativeWindowControls = isTauriApp() && navigator.userAgent.includes("Macintosh");
+const proxyProfile = computed(() => profiles.value.find((p) => p.id === state.proxyProfileId) ?? null);
+const pageKey = computed(() => state.view === "profile" ? `profile:${activeProfile.value?.id ?? ""}` : state.view);
 
 onMounted(() => {
   store.init();
@@ -52,44 +55,39 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => ({
   },
 }));
 
-const topbarTitle = computed(() => {
-  switch (state.view) {
-    case "dashboard":
-      return t("nav.dashboard");
-    case "tunnels":
-      return t("nav.tunnels");
-    case "processes":
-      return t("nav.processes");
-    case "logs":
-      return t("nav.logs");
-    case "settings":
-      return t("nav.settings");
-    default:
-      return t("app.name");
-  }
-});
+const pageTitle = computed(() => t(state.view === "profile" ? "dashboard.title" : `nav.${state.view}`));
+const showPageTitle = computed(() => state.loaded && (state.view !== "profile" || activeProfile.value !== null));
 </script>
 
 <template>
   <n-config-provider :theme="isDark ? darkTheme : null" :theme-overrides="themeOverrides">
     <n-message-provider>
-      <div class="app-shell">
-        <TitleBar />
-        <div class="layout">
-          <Sidebar />
-          <main class="main">
-            <header class="topbar">
-              <h1 class="topbar-title">{{ topbarTitle }}</h1>
-            </header>
-            <section class="content">
-              <Dashboard v-if="state.view === 'dashboard'" />
-              <Tunnels v-else-if="state.view === 'tunnels'" />
-              <ProcessesView v-else-if="state.view === 'processes'" />
-              <LogsView v-else-if="state.view === 'logs'" />
-              <SettingsView v-else-if="state.view === 'settings'" />
-            </section>
-          </main>
-        </div>
+      <div class="app-shell" :class="{ 'app-shell--native-controls': nativeWindowControls }">
+        <div v-if="nativeWindowControls" class="sidebar-titlebar" data-tauri-drag-region aria-hidden="true"></div>
+        <TitleBar :native-controls="nativeWindowControls" />
+        <Sidebar />
+        <main class="main" :aria-busy="!state.loaded">
+          <h1 v-if="showPageTitle" class="page-title">{{ pageTitle }}</h1>
+          <div v-if="state.loaded" :key="pageKey" class="content" :class="{ 'content-centered': !showPageTitle }">
+            <template v-if="state.view === 'profile'">
+              <Dashboard v-if="activeProfile" :profile="activeProfile" />
+              <div v-else-if="!profiles.length" class="workspace-empty">
+                <section class="profile-empty-card" aria-labelledby="profile-empty-title">
+                  <FileCode :size="30" :stroke-width="1.8" aria-hidden="true" />
+                  <h1 id="profile-empty-title">{{ t("profiles.emptyTitle") }}</h1>
+                  <p>{{ t("profiles.emptyDescription") }}</p>
+                  <n-button type="primary" :disabled="state.busy" @click="store.openProfileNew()">
+                    {{ t("profiles.add") }}
+                  </n-button>
+                </section>
+              </div>
+              <p v-else class="workspace-empty" role="status">{{ t("dashboard.selectProfile") }}</p>
+            </template>
+            <ProcessesView v-else-if="state.view === 'processes'" />
+            <LogsView v-else-if="state.view === 'logs'" />
+            <SettingsView v-else />
+          </div>
+        </main>
       </div>
       <ProfileModal
         :open="state.profileModalOpen"

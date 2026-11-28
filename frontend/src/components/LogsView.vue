@@ -6,7 +6,7 @@ import { useStore } from "../store";
 import { getLanguage, t } from "../i18n";
 
 const store = useStore();
-const { state } = store;
+const { state, profiles } = store;
 
 const search = ref("");
 const level = ref("all");
@@ -21,7 +21,7 @@ const timestampFormatter = computed(() => new Intl.DateTimeFormat(getLanguage(),
   hourCycle: "h23",
 }));
 
-const sourceGroups = computed(() => (state.appState?.profiles ?? []).map((profile) => ({
+const sourceGroups = computed(() => profiles.value.map((profile) => ({
   key: `p:${profile.id}`,
   name: profile.name,
   tunnels: profile.proxies
@@ -34,6 +34,11 @@ const sourceKeys = computed(() => new Set([
   ...sourceGroups.value.flatMap((group) => [group.key, ...group.tunnels.map((tunnel) => tunnel.key)]),
 ]));
 
+watch(() => state.logsProfileId, (profileId) => {
+  const key = `p:${profileId}`;
+  source.value = sourceKeys.value.has(key) ? key : "all";
+}, { immediate: true });
+
 watch(sourceKeys, (keys) => {
   if (!keys.has(source.value)) source.value = "all";
 });
@@ -42,7 +47,7 @@ const sourceFilter = computed(() => {
   if (source.value === "all") return null;
   const [kind, profileId, tunnelId] = source.value.split(":");
   const tunnel = kind === "t"
-    ? state.appState?.profiles
+    ? profiles.value
       .find((profile) => profile.id === profileId)?.proxies
       .find((proxy) => proxy.id === tunnelId)?.name.trim() ?? ""
     : "";
