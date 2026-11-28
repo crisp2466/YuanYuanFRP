@@ -180,7 +180,6 @@ function appendLogs(batch: api.LogEntry[]) {
 
 function applyAppState(next: api.AppState) {
   state.appState = next;
-  if (!next.profiles.length) state.view = "profile";
   setLanguage(next.settings.language);
   applyTheme();
 }
@@ -222,7 +221,6 @@ async function init() {
 }
 
 function setView(view: View, logsProfileId = "") {
-  if (view !== "profile" && !profiles.value.length) return;
   navigationRequest++;
   state.view = view;
   if (view === "logs") {
@@ -288,10 +286,13 @@ async function saveProfile(profile: api.Profile) {
   const request = navigationRequest;
   await act(async () => {
     const saved = await api.saveProfile(profile);
-    state.profileModalOpen = false;
-    if (isNew) {
-      await api.activateProfile(saved.id);
-      if (request === navigationRequest) setView("profile");
+    try {
+      if (isNew) {
+        await api.activateProfile(saved.id);
+        if (request === navigationRequest) setView("profile");
+      }
+    } finally {
+      state.profileModalOpen = false;
     }
   });
 }

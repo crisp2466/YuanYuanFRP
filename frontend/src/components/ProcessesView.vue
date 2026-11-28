@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { NButton, NEmpty, NPopconfirm } from "naive-ui";
+import { NButton, NPopconfirm } from "naive-ui";
 import { t } from "../i18n";
 import { useStore } from "../store";
 
 const store = useStore();
-const { state, processes } = store;
+const { state, profiles, processes } = store;
 
 const rows = computed(() => {
   const byProfile = new Map(processes.value.map(process => [process.profileId, process]));
-  return (state.appState?.profiles ?? []).map(profile => {
+  return profiles.value.map(profile => {
     const process = byProfile.get(profile.id);
     return {
       profile,
@@ -25,9 +25,9 @@ const canStart = computed(() => !!state.appState?.runtime.installed && !state.do
 
 <template>
   <section class="section" :aria-label="t('nav.processes')">
-    <div class="section-header">
+    <div v-if="rows.length" class="section-header">
       <p class="section-title" role="status">
-        {{ t("processes.runningCount").replace("{count}", String(runningCount)) }}
+        {{ runningCount ? t("processes.runningCount").replace("{count}", String(runningCount)) : t("processes.noneRunning") }}
       </p>
       <n-popconfirm
         :positive-text="t('processes.confirmStopAll')"
@@ -41,9 +41,7 @@ const canStart = computed(() => !!state.appState?.runtime.installed && !state.do
         {{ t("processes.stopAllConfirm") }}
       </n-popconfirm>
     </div>
-    <div v-if="!rows.length" class="table">
-      <n-empty :description="t('processes.empty')" style="padding: 40px" />
-    </div>
+    <p v-if="!rows.length" class="table empty">{{ t("processes.empty") }}</p>
     <div v-else class="table" role="table" :aria-label="t('nav.processes')">
       <div class="table-row table-head process-row" role="row">
         <div role="columnheader">{{ t("profiles.title") }}</div>
