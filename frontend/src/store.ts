@@ -29,7 +29,7 @@ async function act(fn: () => Promise<void>, refreshAfter = true) {
   }
 }
 
-export type View = "dashboard" | "tunnels" | "logs" | "settings";
+export type View = "dashboard" | "tunnels" | "processes" | "logs" | "settings";
 
 const maxLogs = 1000;
 let lastClearedLogId = 0;
@@ -103,6 +103,8 @@ const activeProfile = computed(() => {
   if (!s) return null;
   return s.profiles.find((p) => p.id === s.activeProfileId) ?? null;
 });
+const processes = computed(() => state.appState?.processes ?? []);
+const hasRunningProcesses = computed(() => processes.value.some(process => process.running));
 
 function systemIsDark() {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
@@ -299,21 +301,25 @@ async function activateProfile(id: string) {
   });
 }
 
-async function start() {
+async function start(profileId?: string) {
   await act(async () => {
-    await api.start();
+    await api.start(profileId);
   });
 }
 
-async function stop() {
+async function stop(profileId?: string) {
   await act(async () => {
-    await api.stop();
+    await api.stop(profileId);
   });
 }
 
-async function restart() {
+async function stopAll() {
+  await act(api.stopAll);
+}
+
+async function restart(profileId?: string) {
   await act(async () => {
-    await api.restart();
+    await api.restart(profileId);
   });
 }
 
@@ -436,6 +442,8 @@ export function useStore() {
   return {
     state,
     activeProfile,
+    processes,
+    hasRunningProcesses,
     init,
     refresh,
     setView,
@@ -451,6 +459,7 @@ export function useStore() {
     activateProfile,
     start,
     stop,
+    stopAll,
     restart,
     loadLogs,
     clearLogs,

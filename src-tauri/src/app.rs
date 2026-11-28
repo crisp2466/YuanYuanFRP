@@ -1,8 +1,9 @@
 //! Application state shared by all Tauri commands.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{oneshot, Mutex};
@@ -11,22 +12,79 @@ use crate::autostart;
 use crate::loghub::LogHub;
 use crate::runner::Runner;
 use crate::store::{validate_settings, Store};
-use crate::types::{AppState, DownloadProgress, Profile, RuntimeInfo, Settings, ValidationIssue};
+use crate::types::{
+    AppState, DownloadProgress, Profile, ProfileProcess, RuntimeInfo, Settings, ValidationIssue,
+    STATUS_STOPPED,
+};
 use crate::update::Updater;
 use crate::validation::validate_profile;
 
 pub(crate) struct Operations {
-    // A manual action invalidates delayed reconnects and startup auto-connect.
+    // A manual action invalidates startup auto-connect.
     generation: u64,
-    reconnect: bool,
+    connections: BTreeMap<String, Connection>,
     install_cancel: Option<oneshot::Sender<()>>,
     closing: bool,
+}
+
+struct Connection {
+    runner: Runner,
+    name: String,
+    retry_at: Option<Instant>,
+    reconnect: bool,
+}
+
+impl Operations {
+    pub(crate) async fn has_child(&self, id: &str) -> bool {
+        if let Some(connection) = self.connections.get(id) {
+            connection.runner.snapshot().await.has_child
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn forget_profile(&mut self, id: &str) {
+        self.connections.remove(id);
+    }
+
+    async fn has_running_children(&self) -> bool {
+        for connection in self.connections.values() {
+            if connection.runner.snapshot().await.has_child {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn stop_connection(&mut self, id: &str) -> Result<(), String> {
+        if let Some(connection) = self.connections.get_mut(id) {
+            connection.retry_at = None;
+            connection.reconnect = false;
+            connection.runner.stop().await?;
+        }
+        self.forget_profile(id);
+        Ok(())
+    }
+
+    async fn stop_connections(&mut self) -> Result<(), String> {
+        let ids: Vec<_> = self.connections.keys().cloned().collect();
+        let mut errors = Vec::new();
+        for id in ids {
+            if let Err(error) = self.stop_connection(&id).await {
+                errors.push(error);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("。"))
+        }
+    }
 }
 
 pub struct App {
     pub(crate) operations: Mutex<Operations>,
     pub store: Mutex<Store>,
-    pub runner: Runner,
     pub logs: Arc<LogHub>,
     updater: Mutex<Updater>,
     runtime: Mutex<RuntimeInfo>,
@@ -39,18 +97,16 @@ impl App {
         for warning in store.take_load_warnings() {
             logs.add_with_level("warning", &warning);
         }
-        let runner = Runner::new(logs.clone());
         let updater = Updater::new(app_dir);
 
         Self {
             operations: Mutex::new(Operations {
                 generation: 0,
-                reconnect: false,
+                connections: BTreeMap::new(),
                 install_cancel: None,
                 closing: false,
             }),
             store: Mutex::new(store),
-            runner,
             logs,
             updater: Mutex::new(updater),
             runtime: Mutex::new(RuntimeInfo::default()),
@@ -58,6 +114,11 @@ impl App {
     }
 
     pub async fn snapshot(&self) -> AppState {
+        let operation = self.operations.lock().await;
+        self.snapshot_with(&operation).await
+    }
+
+    async fn snapshot_with(&self, operation: &Operations) -> AppState {
         let (profiles, active_profile_id, settings) = {
             let store = self.store.lock().await;
             (
@@ -66,22 +127,40 @@ impl App {
                 store.settings().clone(),
             )
         };
-        let process = self.runner.snapshot().await;
+        let mut processes = Vec::with_capacity(operation.connections.len());
+        for (id, connection) in &operation.connections {
+            let child = connection.runner.snapshot().await;
+            processes.push(ProfileProcess {
+                profile_id: id.clone(),
+                status: child.status,
+                running: child.has_child,
+                reconnecting: connection.retry_at.is_some(),
+                pid: child.pid,
+                started_at: child.started_at,
+            });
+        }
+        let selected = processes
+            .iter()
+            .find(|process| process.profile_id == active_profile_id);
         let mut runtime = self.runtime.lock().await.clone();
-        runtime.pid = process.pid;
-        runtime.started_at = process.started_at;
+        if let Some(process) = selected {
+            runtime.pid = process.pid;
+            runtime.started_at.clone_from(&process.started_at);
+        }
         AppState {
             profiles,
             active_profile_id,
-            running: process.has_child,
-            status: process.status,
+            running: selected.is_some_and(|process| process.running),
+            status: selected
+                .map_or_else(|| STATUS_STOPPED.into(), |process| process.status.clone()),
             settings,
             runtime,
+            processes,
         }
     }
 
-    pub async fn emit_state(&self, app: &AppHandle) {
-        let state = self.snapshot().await;
+    pub(crate) async fn emit_state(&self, app: &AppHandle, operation: &Operations) {
+        let state = self.snapshot_with(operation).await;
         let _ = app.emit("state:changed", state);
     }
 
@@ -92,7 +171,7 @@ impl App {
 
     pub async fn change_settings(&self, app: &AppHandle, settings: Settings) -> Result<(), String> {
         validate_settings(&settings)?;
-        let _operation = self.operations.lock().await;
+        let operation = self.operations.lock().await;
         let mut store = self.store.lock().await;
         let previous = store.settings().clone();
         let changed = previous.auto_start != settings.auto_start
@@ -116,7 +195,7 @@ impl App {
             return Err(err);
         }
         drop(store);
-        self.emit_state(app).await;
+        self.emit_state(app, &operation).await;
         Ok(())
     }
 
@@ -129,17 +208,13 @@ impl App {
         }
     }
 
-    async fn prepare_profile(
-        &self,
-        id: Option<&str>,
-    ) -> Result<(Profile, PathBuf, PathBuf), String> {
+    async fn prepare_profile(&self, id: &str) -> Result<(Profile, PathBuf, PathBuf), String> {
         let (profile, store_dir) = {
             let store = self.store.lock().await;
-            let profile = match id {
-                Some(id) => store.find_profile(id).cloned(),
-                None => store.active_profile(),
-            }
-            .ok_or_else(|| "请先选择一个配置".to_string())?;
+            let profile = store
+                .find_profile(id)
+                .cloned()
+                .ok_or_else(|| "请先选择一个配置".to_string())?;
 
             if let Some(issue) = validate_profile(&profile, store.profiles(), &profile.id).first() {
                 return Err(issue.message.clone());
@@ -156,153 +231,160 @@ impl App {
         Ok((profile, store_dir, updater.binary_path()))
     }
 
-    async fn start_active(&self, operation: &mut Operations, restart: bool) -> Result<(), String> {
+    async fn selected_or(&self, profile_id: Option<&str>) -> String {
+        if let Some(profile_id) = profile_id {
+            return profile_id.to_owned();
+        }
+        self.store.lock().await.active_profile_id().to_owned()
+    }
+
+    async fn start_connection(
+        &self,
+        operation: &mut Operations,
+        id: &str,
+        restart: bool,
+    ) -> Result<(), String> {
         if operation.closing {
             return Err("应用正在退出".into());
         }
         if operation.install_cancel.is_some() {
             return Err("请等待 frpc 安装完成后再启动".into());
         }
-        if !restart {
-            self.runner.check_exit().await;
-            if self.runner.snapshot().await.has_child {
-                return Ok(());
+        if let Some(connection) = operation.connections.get_mut(id) {
+            connection.retry_at = None;
+            if !restart {
+                connection.runner.check_exit().await;
+                if connection.runner.snapshot().await.has_child {
+                    return Ok(());
+                }
             }
         }
 
-        let (profile, store_dir, frpc_path) = self.prepare_profile(None).await?;
+        let (profile, store_dir, frpc_path) = self.prepare_profile(id).await?;
+        let connection = operation
+            .connections
+            .entry(id.to_owned())
+            .or_insert_with(|| Connection {
+                runner: Runner::new(self.logs.clone()),
+                name: profile.name.clone(),
+                retry_at: None,
+                reconnect: false,
+            });
+
         if restart {
-            self.runner.stop().await?;
+            connection.runner.stop().await?;
         }
-        self.runner.start(&profile, &store_dir, &frpc_path).await?;
-        operation.reconnect = true;
+        connection.name.clone_from(&profile.name);
+        connection
+            .runner
+            .start(&profile, &store_dir, &frpc_path)
+            .await?;
+        connection.reconnect = true;
         Ok(())
     }
 
-    pub async fn start(&self, app: &AppHandle, restart: bool) -> Result<(), String> {
+    pub async fn start(
+        &self,
+        app: &AppHandle,
+        profile_id: Option<&str>,
+        restart: bool,
+    ) -> Result<(), String> {
         let mut operation = self.operations.lock().await;
         if operation.install_cancel.is_none() && !operation.closing {
             operation.generation += 1;
         }
-        let result = self.start_active(&mut operation, restart).await;
+        let id = self.selected_or(profile_id).await;
+        let result = self.start_connection(&mut operation, &id, restart).await;
         if let Err(err) = &result {
             let action = if restart { "重启" } else { "启动" };
             self.logs
                 .add_with_level("error", &format!("frpc {action}失败：{err}"));
         }
-        self.emit_state(app).await;
+        self.emit_state(app, &operation).await;
         result
     }
 
-    pub async fn stop(&self, app: &AppHandle) -> Result<(), String> {
+    pub async fn stop(&self, app: &AppHandle, profile_id: Option<&str>) -> Result<(), String> {
         let mut operation = self.operations.lock().await;
         operation.generation += 1;
-        operation.reconnect = false;
-        let result = self.runner.stop().await;
+        let id = self.selected_or(profile_id).await;
+        let result = operation.stop_connection(&id).await;
         if let Err(err) = &result {
             self.logs
                 .add_with_level("error", &format!("停止 frpc 失败：{err}"));
         }
-        self.emit_state(app).await;
+        self.emit_state(app, &operation).await;
+        result
+    }
+
+    pub async fn stop_all(&self, app: &AppHandle) -> Result<(), String> {
+        let mut operation = self.operations.lock().await;
+        operation.generation += 1;
+        let result = operation.stop_connections().await;
+        if let Err(err) = &result {
+            self.logs
+                .add_with_level("error", &format!("停止全部 frpc 进程时出错：{err}"));
+        }
+        self.emit_state(app, &operation).await;
         result
     }
 
     pub async fn activate(&self, app: &AppHandle, id: &str) -> Result<(), String> {
         let mut operation = self.operations.lock().await;
-        let previous = self.store.lock().await.active_profile_id().to_string();
-        if id == previous {
-            return Ok(());
+        {
+            let mut store = self.store.lock().await;
+            if id == store.active_profile_id() {
+                return Ok(());
+            }
+            store.set_active_profile(id)?;
         }
-
-        let result = self.switch_profile(&previous, id).await;
-        match &result {
-            Ok(()) => operation.generation += 1,
-            Err(err) => self
-                .logs
-                .add_with_level("error", &format!("切换配置失败：{err}")),
-        }
-        self.emit_state(app).await;
-        result
+        operation.generation += 1;
+        self.emit_state(app, &operation).await;
+        Ok(())
     }
 
-    async fn switch_profile(&self, previous: &str, id: &str) -> Result<(), String> {
-        if !self.runner.snapshot().await.has_child {
-            return self.store.lock().await.set_active_profile(id);
+    pub async fn monitor_exit(&self, app: &AppHandle) {
+        let mut operation = self.operations.lock().await;
+        if operation.closing {
+            return;
         }
-        if id.is_empty() {
-            return Err("请先停止运行，再取消当前配置".into());
-        }
-
-        let (target, store_dir, frpc_path) = self.prepare_profile(Some(id)).await?;
-        self.runner.stop().await?;
-        let result = async {
-            self.store.lock().await.set_active_profile(id)?;
-            self.runner.start(&target, &store_dir, &frpc_path).await
-        }
-        .await;
-
-        if result.is_err() {
-            let (rollback, previous_profile) = {
-                let mut store = self.store.lock().await;
-                let rollback = if store.active_profile_id() == previous {
-                    Ok(())
-                } else {
-                    store.set_active_profile(previous)
-                };
-                (rollback, store.find_profile(previous).cloned())
-            };
-            if let Err(err) = rollback {
-                self.logs
-                    .add_with_level("error", &format!("恢复原配置选择失败：{err}"));
-            } else if !self.runner.snapshot().await.has_child {
-                if let Some(profile) = previous_profile {
-                    match self.runner.start(&profile, &store_dir, &frpc_path).await {
-                        Ok(()) => self.logs.add_with_level("info", "已恢复原配置的 frpc 进程"),
-                        Err(err) => self
-                            .logs
-                            .add_with_level("error", &format!("重新启动原配置失败：{err}")),
-                    }
+        let auto_reconnect = self.store.lock().await.settings().auto_reconnect;
+        let install_in_progress = operation.install_cancel.is_some();
+        let mut changed = false;
+        let mut ready = Vec::new();
+        for (id, connection) in &mut operation.connections {
+            if !auto_reconnect && connection.retry_at.take().is_some() {
+                changed = true;
+            }
+            if connection.runner.check_exit().await {
+                changed = true;
+                if auto_reconnect && connection.reconnect {
+                    connection.retry_at = Some(Instant::now() + Duration::from_secs(5));
+                    self.logs.add_with_level(
+                        "warning",
+                        &format!("[{}] frpc 意外退出，5 秒后自动重连", connection.name),
+                    );
                 }
             }
-        }
-        result
-    }
-
-    pub async fn monitor_exit(self: &Arc<Self>, app: &AppHandle) {
-        let operation = self.operations.lock().await;
-        if !self.runner.check_exit().await {
-            return;
-        }
-        self.emit_state(app).await;
-        if operation.closing
-            || !operation.reconnect
-            || !self.store.lock().await.settings().auto_reconnect
-        {
-            return;
-        }
-
-        let generation = operation.generation;
-        self.logs
-            .add_with_level("warning", "frpc 意外退出，5 秒后自动重连");
-        let state = self.clone();
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            let mut operation = state.operations.lock().await;
-            if operation.generation != generation
-                || operation.closing
-                || !state.store.lock().await.settings().auto_reconnect
+            if !install_in_progress
+                && connection
+                    .retry_at
+                    .is_some_and(|time| time <= Instant::now())
             {
-                return;
+                connection.retry_at = None;
+                ready.push(id.clone());
+                changed = true;
             }
-            let result = state.start_active(&mut operation, false).await;
-            if let Err(err) = result {
-                state
-                    .logs
+        }
+        for id in ready {
+            if let Err(err) = self.start_connection(&mut operation, &id, false).await {
+                self.logs
                     .add_with_level("error", &format!("自动重连失败：{err}"));
             }
-            state.emit_state(&app).await;
-        });
+        }
+        if changed {
+            self.emit_state(app, &operation).await;
+        }
     }
 
     pub async fn check_for_update(&self, app: &AppHandle) -> Result<RuntimeInfo, String> {
@@ -316,13 +398,13 @@ impl App {
 
         let operation = self.operations.lock().await;
         if operation.closing || operation.install_cancel.is_some() {
-            return Ok(self.snapshot().await.runtime);
+            return Ok(self.snapshot_with(&operation).await.runtime);
         }
         let mut updater = self.updater.lock().await;
         updater.set_latest_version(latest);
         *self.runtime.lock().await = updater.installed_info().await;
-        self.emit_state(app).await;
-        Ok(self.snapshot().await.runtime)
+        self.emit_state(app, &operation).await;
+        Ok(self.snapshot_with(&operation).await.runtime)
     }
 
     pub async fn install(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
@@ -333,8 +415,8 @@ impl App {
         if operation.closing {
             return Err("应用正在退出".into());
         }
-        if self.runner.snapshot().await.has_child {
-            return Err("请先停止 frpc 再更新".into());
+        if operation.has_running_children().await {
+            return Err("请先停止全部 frpc 进程再更新".into());
         }
 
         operation.generation += 1;
@@ -392,7 +474,7 @@ impl App {
                 .add_with_level("error", &format!("frpc 安装失败：{err}")),
         }
         *self.runtime.lock().await = info;
-        self.emit_state(app).await;
+        self.emit_state(app, &operation).await;
         if let Ok(Some(progress)) = terminal_progress.into_inner() {
             let _ = app.emit("update:progress", progress);
         }
@@ -408,7 +490,7 @@ impl App {
             let info = self.updater.lock().await.installed_info().await;
             let installed = info.installed;
             *self.runtime.lock().await = info;
-            self.emit_state(app).await;
+            self.emit_state(app, &operation).await;
             if operation.generation != 0 {
                 return;
             }
@@ -429,22 +511,22 @@ impl App {
         if operation.generation != 0 || operation.closing {
             return;
         }
-        let (auto_connect, has_profile) = {
+        let (auto_connect, id) = {
             let store = self.store.lock().await;
             (
                 store.settings().auto_connect,
-                store.active_profile().is_some(),
+                store.active_profile_id().to_owned(),
             )
         };
-        if auto_connect && has_profile {
+        if auto_connect && !id.is_empty() {
             if !installed {
                 self.logs
                     .add_with_level("warning", "frpc 不可用，已跳过启动时自动连接");
-            } else if let Err(err) = self.start_active(&mut operation, false).await {
+            } else if let Err(err) = self.start_connection(&mut operation, &id, false).await {
                 self.logs
                     .add_with_level("error", &format!("启动时自动连接失败：{err}"));
             }
-            self.emit_state(app).await;
+            self.emit_state(app, &operation).await;
         }
     }
 
@@ -454,13 +536,12 @@ impl App {
             return Ok(());
         }
         operation.generation += 1;
-        operation.reconnect = false;
         operation.closing = true;
-        if let Err(err) = self.runner.stop().await {
+        if let Err(err) = operation.stop_connections().await {
             operation.closing = false;
             self.logs
                 .add_with_level("error", &format!("退出前停止 frpc 失败：{err}"));
-            self.emit_state(app).await;
+            self.emit_state(app, &operation).await;
             return Err(err);
         }
         if let Some(cancel) = operation.install_cancel.take() {

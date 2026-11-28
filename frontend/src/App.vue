@@ -5,6 +5,7 @@ import TitleBar from "./components/TitleBar.vue";
 import Sidebar from "./components/Sidebar.vue";
 import Dashboard from "./components/Dashboard.vue";
 import Tunnels from "./components/Tunnels.vue";
+import ProcessesView from "./components/ProcessesView.vue";
 import LogsView from "./components/LogsView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ProfileModal from "./components/ProfileModal.vue";
@@ -57,6 +58,8 @@ const topbarTitle = computed(() => {
       return t("nav.dashboard");
     case "tunnels":
       return t("nav.tunnels");
+    case "processes":
+      return t("nav.processes");
     case "logs":
       return t("nav.logs");
     case "settings":
@@ -81,6 +84,7 @@ const topbarTitle = computed(() => {
             <section class="content">
               <Dashboard v-if="state.view === 'dashboard'" />
               <Tunnels v-else-if="state.view === 'tunnels'" />
+              <ProcessesView v-else-if="state.view === 'processes'" />
               <LogsView v-else-if="state.view === 'logs'" />
               <SettingsView v-else-if="state.view === 'settings'" />
             </section>

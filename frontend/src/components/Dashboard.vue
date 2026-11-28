@@ -6,7 +6,7 @@ import { useStore } from "../store";
 import { getLanguage, t } from "../i18n";
 
 const store = useStore();
-const { state, activeProfile } = store;
+const { state, activeProfile, processes, hasRunningProcesses } = store;
 
 const now = ref(Date.now());
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -20,7 +20,10 @@ onUnmounted(() => {
   if (timer !== undefined) clearInterval(timer);
 });
 
-const status = computed(() => state.appState?.status ?? "stopped");
+const status = computed(() => {
+  const process = processes.value.find((item) => item.profileId === activeProfile.value?.id);
+  return process?.reconnecting ? "reconnecting" : state.appState?.status ?? "stopped";
+});
 const running = computed(() => state.appState?.running ?? false);
 const runtime = computed(() => state.appState?.runtime);
 const profileCount = computed(() => state.appState?.profiles.length ?? 0);
@@ -90,7 +93,7 @@ const downloadLabel = computed(() => {
             :title="t('dashboard.restart')"
             :aria-label="t('dashboard.restart')"
             :disabled="state.busy || downloadActive"
-            @click="store.restart"
+            @click="store.restart()"
           >
             <template #icon><RotateCw :size="15" aria-hidden="true" /></template>
             {{ t("dashboard.restart") }}
@@ -100,7 +103,7 @@ const downloadLabel = computed(() => {
             size="small"
             type="primary"
             :disabled="state.busy"
-            @click="store.stop"
+            @click="store.stop()"
           >
             {{ t("dashboard.stop") }}
           </n-button>
@@ -110,7 +113,7 @@ const downloadLabel = computed(() => {
             type="primary"
             :disabled="state.busy || downloadActive || !runtime?.installed"
             :title="runtime?.installed ? undefined : t('dashboard.notInstalled')"
-            @click="store.start"
+            @click="store.start()"
           >
             {{ t("dashboard.start") }}
           </n-button>
@@ -161,7 +164,7 @@ const downloadLabel = computed(() => {
           v-if="!downloadActive"
           size="small"
           :type="runtime.installed ? 'default' : 'primary'"
-          :disabled="state.busy || running"
+          :disabled="state.busy || hasRunningProcesses"
           @click="store.installUpdate"
         >
           {{ runtime.installed ? t("settings.installUpdate") : t("dashboard.installNow") }}
