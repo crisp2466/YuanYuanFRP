@@ -93,6 +93,7 @@ mod tests {
     fn renders_escaped_values_and_only_enabled_proxies() {
         let profile = Profile {
             server_addr: " example.test ".into(),
+            public_host: "public.example.test".into(),
             token: "a\"\\\u{0000}\u{007f}\n".into(),
             proxies: vec![
                 ProxyConfig {
@@ -112,6 +113,7 @@ mod tests {
 
         let rendered = render_toml(&profile);
         assert!(rendered.contains(r#"serverAddr = "example.test""#));
+        assert!(!rendered.contains("public.example.test"));
         assert!(rendered.contains(r#"auth.token = "a\"\\\u0000\u007F\n""#));
         assert!(rendered.contains(r#"name = "web""#));
         assert!(rendered.contains(r#"localIP = "127.0.0.1""#));

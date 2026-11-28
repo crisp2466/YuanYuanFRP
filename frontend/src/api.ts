@@ -23,6 +23,7 @@ export interface Profile {
   name: string;
   serverAddr: string;
   serverPort: number;
+  publicHost: string;
   token: string;
   proxies: ProxyConfig[];
   createdAt: string;
@@ -302,6 +303,7 @@ const mockStateValue: AppState = {
       name: "家庭服务器",
       serverAddr: "frp.example.com",
       serverPort: 7000,
+      publicHost: "home.example.com",
       token: "demo-token",
       proxies: [
         {
@@ -333,6 +335,7 @@ const mockStateValue: AppState = {
       name: "办公网络",
       serverAddr: "10.0.0.5",
       serverPort: 7000,
+      publicHost: "",
       token: "",
       proxies: [
         {
@@ -405,6 +408,7 @@ function saveMockProfile(profile: Profile): Profile {
     id: profile.id || `demo-profile-${++mockNextProfileId}`,
     name: profile.name.trim(),
     serverAddr: profile.serverAddr.trim(),
+    publicHost: profile.publicHost?.trim() ?? "",
     proxies: profile.proxies.map((p, index) => ({
       ...p,
       id: p.id || `demo-tunnel-${++mockNextProfileId}-${index}`,
@@ -436,6 +440,14 @@ function validateMockProfile(profile: Profile): ValidationIssue[] {
   if (!host) add("serverAddr", "服务器地址不能为空");
   else if (!/^[\p{L}\d.:_-]+$/u.test(host)) add("serverAddr", "服务器地址应为域名或 IP");
   if (!validPort(profile.serverPort)) add("serverPort", "端口范围 1-65535");
+  const publicHost = profile.publicHost?.trim() ?? "";
+  const validPublicHost = publicHost.includes(":")
+    ? URL.canParse(`http://[${publicHost}]/`)
+    : publicHost.length <= 254
+      && publicHost.replace(/\.$/, "").split(".").every(label => /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(label));
+  if (publicHost && !validPublicHost) {
+    add("publicHost", "访问地址应为域名或 IP，且无需填写端口。");
+  }
 
   const names = new Set<string>();
   for (const [index, tunnel] of profile.proxies.entries()) {

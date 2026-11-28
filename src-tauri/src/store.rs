@@ -161,6 +161,7 @@ impl Store {
         profile.updated_at = now.clone();
         profile.name = profile.name.trim().to_string();
         profile.server_addr = profile.server_addr.trim().to_string();
+        profile.public_host = profile.public_host.trim().to_string();
         normalize_proxy_ids(&mut profile);
         for proxy in &mut profile.proxies {
             if !proxy.disabled {

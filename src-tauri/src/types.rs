@@ -69,6 +69,8 @@ pub struct Profile {
     pub server_addr: String,
     #[serde(default)]
     pub server_port: u16,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub public_host: String,
     #[serde(default)]
     pub token: String,
     #[serde(default, deserialize_with = "null_to_default")]

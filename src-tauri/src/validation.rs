@@ -59,6 +59,13 @@ pub fn validate_profile(
             message: "端口范围 1-65535".into(),
         });
     }
+    let public_host = profile.public_host.trim();
+    if !public_host.is_empty() && !valid_host(public_host) {
+        issues.push(ValidationIssue {
+            field: "publicHost".into(),
+            message: "访问地址应为域名或 IP，且无需填写端口。".into(),
+        });
+    }
 
     // An empty proxy list is allowed: users create the profile first and add
     // tunnels afterwards. Requiring one here would deadlock the UI, because
@@ -217,6 +224,7 @@ mod tests {
             name: "家庭".into(),
             server_addr: "frp.example.com".into(),
             server_port: 7000,
+            public_host: String::new(),
             token: "t".into(),
             proxies: vec![ProxyConfig {
                 id: "x".into(),
@@ -257,6 +265,19 @@ mod tests {
         p.server_addr = "bad host".into();
         let issues = validate_profile(&p, &[], "");
         assert!(issues.iter().any(|i| i.field == "serverAddr"));
+    }
+
+    #[test]
+    fn validates_the_optional_access_host_separately_from_the_server() {
+        let mut profile = base_profile();
+        for host in ["", " public.example.com ", "203.0.113.7", "2001:db8::7"] {
+            profile.public_host = host.into();
+            assert!(validate_profile(&profile, &[], "").is_empty(), "{host}");
+        }
+        profile.public_host = "https://public.example.com:8443".into();
+        let issues = validate_profile(&profile, &[], "");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].field, "publicHost");
     }
 
     #[test]
