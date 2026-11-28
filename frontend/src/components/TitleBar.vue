@@ -57,7 +57,7 @@ onUnmounted(() => {
 <template>
   <header class="titlebar" data-tauri-drag-region>
     <div class="titlebar-brand" data-tauri-drag-region>
-      <img class="titlebar-mark" src="/icon.png" alt="" data-tauri-drag-region />
+      <img class="titlebar-mark" src="/icon.png" alt="" draggable="false" data-tauri-drag-region />
       <span class="titlebar-title" data-tauri-drag-region>{{ t("app.name") }}</span>
     </div>
     <div v-if="win" class="titlebar-controls">
