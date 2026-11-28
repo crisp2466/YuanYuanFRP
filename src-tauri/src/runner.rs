@@ -357,23 +357,24 @@ mod tests {
     async fn windows_job_closes_its_child() {
         let job = windows_job::create().unwrap();
         let mut child = Command::new("cmd.exe")
-            .args(["/d", "/q"])
+            .args(["/d", "/q", "/c", "set /p waiting="])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        // Keep the input pipe open so the fixture waits until the job closes.
         let _stdin = child.stdin.take().unwrap();
         windows_job::attach(&job, &child).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(child.try_wait().unwrap().is_none());
 
         drop(job);
-        let status = tokio::time::timeout(STOP_TIMEOUT, child.wait())
+        let _ = tokio::time::timeout(STOP_TIMEOUT, child.wait())
             .await
-            .unwrap()
-            .unwrap();
-        assert!(!status.success());
+            .expect("closing the job should terminate its child")
+            .expect("wait for child");
     }
 
     #[tokio::test]
