@@ -26,6 +26,7 @@ impl LogSource {
             tunnels: profile
                 .proxies
                 .iter()
+                .filter(|proxy| !proxy.disabled && !proxy.name.trim().is_empty())
                 .map(|proxy| proxy.name.trim().to_string())
                 .collect(),
         }
@@ -231,15 +232,44 @@ fn prefixed(line: String, profile_name: &str) -> String {
     }
 }
 
-/// frpc brackets the configured tunnel name on tunnel-scoped output.
+/// frpc writes `date time [level] [caller.go:line] [runID] [tunnel] message`.
 fn match_tunnel<'a>(line: &str, tunnels: &'a [String]) -> &'a str {
-    for tunnel in tunnels {
-        let name = tunnel.trim();
-        if !name.is_empty() && line.contains(&format!("[{name}]")) {
-            return name;
-        }
+    let mut fields = line.splitn(5, ' ');
+    let (Some(level), Some(caller), Some(context)) = (fields.nth(2), fields.next(), fields.next())
+    else {
+        return "";
+    };
+    if !matches!(level, "[E]" | "[W]" | "[I]" | "[D]" | "[T]")
+        || !caller.starts_with('[')
+        || !caller.ends_with(']')
+    {
+        return "";
     }
-    ""
+
+    let Some((run_id, rest)) = context.strip_prefix('[').and_then(|s| s.split_once("] ")) else {
+        return "";
+    };
+    let scoped = if run_id.len() == 16 && run_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        rest
+    } else if run_id == "runID" {
+        // frpc's logger replaces its runID prefix when a proxy has this name.
+        context
+    } else {
+        return "";
+    };
+    let Some(scoped) = scoped.strip_prefix('[') else {
+        return "";
+    };
+    tunnels
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            scoped
+                .strip_prefix(*name)
+                .is_some_and(|rest| rest == "]" || rest.starts_with("] "))
+        })
+        .max_by_key(|name| name.len())
+        .unwrap_or_default()
 }
 
 fn frpc_level(line: &str, is_stderr: bool) -> &'static str {
@@ -321,12 +351,7 @@ mod tests {
         );
         logs.add_frpc_line("2026/11/28 12:34:57 [E] a failure", "", false, &source);
         logs.add_frpc_line("[D] retry", "", false, &source);
-        logs.add_frpc_line(
-            "frpc could not open the configuration",
-            "",
-            true,
-            &source,
-        );
+        logs.add_frpc_line("frpc could not open the configuration", "", true, &source);
         logs.add_frpc_line("the error counter resets", "", false, &source);
         logs.add_with_level("error", "installation failed");
 
@@ -344,46 +369,47 @@ mod tests {
         let source = LogSource::for_profile(&Profile {
             id: "profile_1".into(),
             name: "Office".into(),
-            proxies: vec![
-                ProxyConfig {
-                    name: " rdp ".into(),
-                    ..ProxyConfig::default()
-                },
-                ProxyConfig {
-                    name: "web".into(),
-                    ..ProxyConfig::default()
-                },
-            ],
+            proxies: [
+                " remote desktop ",
+                "I",
+                "control.go:174",
+                "1a2b3c4d5e6f7890",
+                "runID",
+            ]
+            .into_iter()
+            .map(|name| ProxyConfig {
+                name: name.into(),
+                ..ProxyConfig::default()
+            })
+            .collect(),
             ..Profile::default()
         });
-        logs.add_frpc_line(
-            "2026-11-28 12:34:56.789 [I] [proxy.go:171] [rdp] start proxy success",
-            "",
-            false,
-            &source,
-        );
-        logs.add_frpc_line(
-            "2026-11-28 12:34:57.001 [I] [client/service.go:295] try to connect to server",
-            "",
-            false,
-            &source,
-        );
+        let scoped = "2026-11-28 12:34:56.789 [I] [control.go:174] [1a2b3c4d5e6f7890] [remote desktop] start proxy success";
+        for line in [
+            scoped,
+            "2026-11-28 12:34:57.001 [I] [service.go:369] try to connect to server",
+            "2026-11-28 12:34:57.101 [I] [control.go:174] [1a2b3c4d5e6f7890] message with [remote desktop]",
+            "2026-11-28 12:34:57.201 [I] [proxy_wrapper.go:252] [runID] health check success",
+        ] {
+            logs.add_frpc_line(line, "", false, &source);
+        }
         logs.add_profile_line("info", "frpc 进程已启动", &source);
         logs.add_with_level("info", "frpc 安装完成");
 
         let history = logs.history();
         assert_eq!(history[0].profile_id, "profile_1");
-        assert_eq!(history[0].tunnel, "rdp");
-        assert_eq!(
-            history[0].message,
-            "[Office] 2026-11-28 12:34:56.789 [I] [proxy.go:171] [rdp] start proxy success"
-        );
+        assert_eq!(history[0].message, format!("[Office] {scoped}"));
         assert_eq!(history[1].profile_id, "profile_1");
-        assert_eq!(history[1].tunnel, "");
-        assert_eq!(history[2].profile_id, "profile_1");
-        assert_eq!(history[2].message, "[Office] frpc 进程已启动");
-        assert_eq!(history[3].profile_id, "");
-        assert_eq!(history[3].tunnel, "");
+        assert_eq!(history[4].profile_id, "profile_1");
+        assert_eq!(history[4].message, "[Office] frpc 进程已启动");
+        assert_eq!(history[5].profile_id, "");
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| entry.tunnel.as_str())
+                .collect::<Vec<_>>(),
+            ["remote desktop", "", "", "runID", "", ""]
+        );
     }
 
     #[test]
