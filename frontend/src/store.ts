@@ -123,7 +123,7 @@ function applyTheme() {
   document.documentElement.setAttribute("data-theme", resolved);
   state.resolvedTheme = resolved;
   try {
-    localStorage.setItem("yy-theme", resolved);
+    localStorage.setItem("yy-theme", theme);
   } catch {
     // 隐私模式下 localStorage 可能不可用，忽略即可
   }

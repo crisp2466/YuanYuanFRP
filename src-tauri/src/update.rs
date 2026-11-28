@@ -124,7 +124,7 @@ fn migrate_legacy_binary(app_dir: &Path, new_dir: &Path) {
     if target.exists() {
         return;
     }
-    for legacy_dir in [app_dir.join("frpc"), app_dir.join("bin")] {
+    for legacy_dir in [app_dir.join("bin"), app_dir.join("frpc")] {
         let legacy = legacy_dir.join(frpc_file_name());
         if !is_executable_file(&legacy) {
             continue;
@@ -609,6 +609,30 @@ fn version_parts(input: &str) -> Option<[u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_prefers_the_newer_layout_and_preserves_existing_installations() {
+        let temp = StagingDirectory::new(&std::env::temp_dir()).unwrap();
+        let app_dir = temp.0.join("app");
+        let data_dir = temp.0.join("data");
+        let new_dir = managed_binary_dir(&data_dir);
+        for (directory, mut content) in [("frpc", b"old".as_slice()), ("bin", b"new".as_slice())] {
+            let dir = app_dir.join(directory);
+            std::fs::create_dir_all(&dir).unwrap();
+            write_binary(&mut content, &dir.join(frpc_file_name())).unwrap();
+        }
+        let target = new_dir.join(frpc_file_name());
+        migrate_legacy_binary(&app_dir, &new_dir);
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+
+        std::fs::remove_file(app_dir.join("bin").join(frpc_file_name())).unwrap();
+        migrate_legacy_binary(&app_dir, &new_dir);
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+
+        std::fs::remove_file(&target).unwrap();
+        migrate_legacy_binary(&app_dir, &new_dir);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    }
 
     #[test]
     fn compares_app_releases_and_distinguishes_an_empty_release_list() {

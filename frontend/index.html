@@ -6,16 +6,17 @@
     <meta name="color-scheme" content="dark light" />
     <title>YuanYuanFRP</title>
     <script>
-      // 在首帧绘制前恢复上次主题；没有缓存时跟随系统，避免浅色系统闪一下深色。
+      // 首帧恢复主题偏好。跟随系统时读取系统当前配色。
+      var cachedTheme;
       try {
-        var cached = localStorage.getItem("yy-theme");
-        document.documentElement.setAttribute(
-          "data-theme",
-          cached === "light" || cached === "dark"
-            ? cached
-            : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
-        );
+        cachedTheme = localStorage.getItem("yy-theme");
       } catch (e) {}
+      document.documentElement.setAttribute(
+        "data-theme",
+        cachedTheme === "light" || cachedTheme === "dark"
+          ? cachedTheme
+          : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+      );
     </script>
   </head>
   <body>

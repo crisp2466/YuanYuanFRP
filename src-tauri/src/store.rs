@@ -467,7 +467,7 @@ mod tests {
             ..Settings::default()
         };
         assert!(store.update_settings(settings).is_err());
-        assert_eq!(store.settings().theme, "dark");
+        assert_eq!(store.settings().theme, Settings::default().theme);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
     }
 
@@ -502,7 +502,7 @@ mod tests {
         let mut store = Store::load(dir.0.clone());
         assert!(store.take_load_warnings().is_empty());
         assert_eq!(store.settings().language, "en");
-        assert_eq!(store.settings().theme, "dark");
+        assert_eq!(store.settings().theme, "system");
         assert!(store.settings().auto_reconnect);
         assert!(!store.settings().auto_update);
 
