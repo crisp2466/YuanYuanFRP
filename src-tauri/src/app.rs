@@ -420,7 +420,7 @@ impl App {
         Ok(self.snapshot_with(&operation).await.runtime)
     }
 
-    pub async fn install(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
+    pub async fn install(self: &Arc<Self>, app: &AppHandle, on_launch: bool) -> Result<(), String> {
         let mut operation = self.operations.lock().await;
         if operation.install_cancel.is_some() {
             return Ok(());
@@ -432,14 +432,24 @@ impl App {
             return Err("请先停止全部 frpc 进程再更新".into());
         }
 
+        let source = {
+            let store = self.store.lock().await;
+            if on_launch && store.settings().auto_install_frpc != Some(true) {
+                return Err("尚未允许自动下载安装 frpc".into());
+            }
+            store.settings().frpc_source.clone()
+        };
+        let resume_startup = on_launch && operation.generation == 0;
         operation.generation += 1;
+        let generation = operation.generation;
         let (cancel, cancelled) = oneshot::channel();
         operation.install_cancel = Some(cancel);
-        let source = self.store.lock().await.settings().frpc_source.clone();
         let state = self.clone();
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            state.run_install(&app, &source, cancelled).await;
+            if state.run_install(&app, &source, cancelled).await && resume_startup {
+                state.connect_on_startup(&app, generation, true).await;
+            }
         });
         Ok(())
     }
@@ -509,7 +519,7 @@ impl App {
             }
 
             let settings = self.store.lock().await.settings().clone();
-            if !installed && settings.auto_update {
+            if !installed && settings.auto_install_frpc == Some(true) {
                 let (cancel, cancelled) = oneshot::channel();
                 operation.install_cancel = Some(cancel);
                 drop(operation);
@@ -519,9 +529,12 @@ impl App {
                 installed
             }
         };
+        self.connect_on_startup(app, 0, installed).await;
+    }
 
+    async fn connect_on_startup(&self, app: &AppHandle, generation: u64, installed: bool) {
         let mut operation = self.operations.lock().await;
-        if operation.generation != 0 || operation.closing {
+        if operation.generation != generation || operation.closing {
             return;
         }
         let (auto_connect, id) = {

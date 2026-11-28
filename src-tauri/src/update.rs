@@ -194,6 +194,7 @@ impl Updater {
             (Some(latest), Some(installed)) if latest > installed
         );
         RuntimeInfo {
+            probed: true,
             path: self.binary_path().to_string_lossy().into_owned(),
             installed: !version.is_empty(),
             version: version.into(),

@@ -92,7 +92,10 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub auto_start: bool,
     pub auto_connect: bool,
+    /// Legacy preference. A true value was the default and does not imply consent.
     pub auto_update: bool,
+    pub auto_install_frpc: Option<bool>,
+    pub auto_check_app_updates: Option<bool>,
     pub start_minimized: bool,
     pub frpc_source: String,
     /// Restart frpc automatically 5 seconds after it drops unexpectedly.
@@ -108,6 +111,8 @@ impl Default for Settings {
             auto_start: false,
             auto_connect: false,
             auto_update: true,
+            auto_install_frpc: None,
+            auto_check_app_updates: None,
             start_minimized: false,
             frpc_source: FRPC_SOURCE_GHPROXY.into(),
             auto_reconnect: true,
@@ -118,6 +123,8 @@ impl Default for Settings {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeInfo {
+    #[serde(default)]
+    pub probed: bool,
     pub installed: bool,
     pub version: String,
     pub latest_version: String,

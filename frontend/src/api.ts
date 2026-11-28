@@ -37,12 +37,15 @@ export interface Settings {
   autoStart: boolean;
   autoConnect: boolean;
   autoUpdate: boolean;
+  autoInstallFrpc: boolean | null;
+  autoCheckAppUpdates: boolean | null;
   startMinimized: boolean;
   frpcSource: string;
   autoReconnect: boolean;
 }
 
 export interface RuntimeInfo {
+  probed: boolean;
   installed: boolean;
   version: string;
   latestVersion: string;
@@ -227,8 +230,8 @@ export interface AppReleaseCheck {
   updateAvailable: boolean;
 }
 
-export async function checkAppUpdate(): Promise<AppReleaseCheck> {
-  if (isTauri) return invoke<AppReleaseCheck>("check_app_update");
+export async function checkAppUpdate(onLaunch = false): Promise<AppReleaseCheck> {
+  if (isTauri) return invoke<AppReleaseCheck>("check_app_update", { onLaunch });
   return { latestVersion: null, updateAvailable: false };
 }
 
@@ -237,8 +240,8 @@ export async function openAppReleases(): Promise<void> {
   window.open("https://github.com/paeardog/YuanYuanFRP/releases", "_blank", "noopener,noreferrer");
 }
 
-export async function installUpdate(): Promise<void> {
-  if (isTauri) return invoke<void>("install_update");
+export async function installUpdate(onLaunch = false): Promise<void> {
+  if (isTauri) return invoke<void>("install_update", { onLaunch });
   if (mockStateValue.processes.length) throw new Error("请先停止全部 frpc 进程再更新");
   mockStateValue.runtime = {
     ...mockStateValue.runtime,
@@ -365,12 +368,15 @@ const mockStateValue: AppState = {
     autoStart: false,
     autoConnect: false,
     autoUpdate: true,
+    autoInstallFrpc: null,
+    autoCheckAppUpdates: null,
     startMinimized: false,
     frpcSource: "ghproxy",
     autoReconnect: true,
   },
   processes: [],
   runtime: {
+    probed: true,
     installed: false,
     version: "",
     latestVersion: "0.72.0",

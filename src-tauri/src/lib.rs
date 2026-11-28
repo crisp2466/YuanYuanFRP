@@ -295,7 +295,7 @@ fn spawn_process_monitor(app: tauri::AppHandle, state: Arc<App>) {
     });
 }
 
-/// Startup work: initial state, optional frpc auto-install, optional connect.
+/// Probe frpc locally, install it if allowed, then connect if configured.
 fn spawn_startup_tasks(app: tauri::AppHandle, state: Arc<App>) {
     tauri::async_runtime::spawn(async move {
         state.startup(&app).await;
