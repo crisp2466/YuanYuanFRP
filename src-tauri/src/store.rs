@@ -76,11 +76,15 @@ impl Store {
             normalize_proxy_ids(profile);
         }
 
-        let mut settings: Settings = read_store_file(&dir, SETTINGS_FILE, &mut blocked_files)
-            .unwrap_or_else(|| Settings {
-                auto_update: !blocked_files.contains_key(SETTINGS_FILE),
-                ..Settings::default()
-            });
+        let mut settings: Settings =
+            read_store_file(&dir, SETTINGS_FILE, &mut blocked_files).unwrap_or_default();
+        if blocked_files.contains_key(SETTINGS_FILE) {
+            settings.auto_update = false;
+            settings.auto_check_app_updates = Some(false);
+        }
+        if !settings.auto_update {
+            settings.auto_install_frpc.get_or_insert(false);
+        }
         let mut load_warnings = Vec::new();
         if validate_settings(&settings).is_err() {
             load_warnings.push("settings.json 包含不支持的选项，已使用对应默认值".into());
@@ -326,6 +330,9 @@ pub fn validate_settings(settings: &Settings) -> Result<(), String> {
 }
 
 fn normalize_settings(settings: &mut Settings) {
+    if let Some(allowed) = settings.auto_install_frpc {
+        settings.auto_update = allowed;
+    }
     for (value, options) in [
         (&mut settings.language, LANGUAGES),
         (&mut settings.theme, THEMES),
@@ -485,6 +492,8 @@ mod tests {
             .iter()
             .all(|warning| !warning.contains("sample-value")));
         assert!(!store.settings().auto_update);
+        assert_eq!(store.settings().auto_install_frpc, Some(false));
+        assert_eq!(store.settings().auto_check_app_updates, Some(false));
         assert!(store.save_profile(example_profile()).is_err());
         assert!(store.update_settings(Settings::default()).is_err());
         assert_eq!(fs::read(dir.0.join(PROFILES_FILE)).unwrap(), broken);
@@ -505,6 +514,8 @@ mod tests {
         assert_eq!(store.settings().theme, "system");
         assert!(store.settings().auto_reconnect);
         assert!(!store.settings().auto_update);
+        assert_eq!(store.settings().auto_install_frpc, Some(false));
+        assert_eq!(store.settings().auto_check_app_updates, None);
 
         let mut profile = example_profile();
         let disabled = ProxyConfig {
@@ -535,5 +546,29 @@ mod tests {
         reopened.delete_profile(&profile.id).unwrap();
         assert!(!Path::new(&generated).exists());
         assert!(Store::load(dir.0.clone()).profiles().is_empty());
+    }
+
+    #[test]
+    fn update_permissions_require_explicit_opt_in_and_persist_independently() {
+        let dir = ConfigDir::new();
+        fs::write(dir.0.join(SETTINGS_FILE), br#"{"autoUpdate":true}"#).unwrap();
+        let mut store = Store::load(dir.0.clone());
+        assert_eq!(store.settings().auto_install_frpc, None);
+        assert_eq!(store.settings().auto_check_app_updates, None);
+
+        let mut settings = store.settings().clone();
+        settings.auto_check_app_updates = Some(true);
+        store.update_settings(settings).unwrap();
+        let mut reopened = Store::load(dir.0.clone());
+        assert_eq!(reopened.settings().auto_install_frpc, None);
+        assert_eq!(reopened.settings().auto_check_app_updates, Some(true));
+
+        let mut settings = reopened.settings().clone();
+        settings.auto_install_frpc = Some(true);
+        settings.auto_check_app_updates = Some(false);
+        reopened.update_settings(settings).unwrap();
+        let reopened = Store::load(dir.0.clone());
+        assert_eq!(reopened.settings().auto_install_frpc, Some(true));
+        assert_eq!(reopened.settings().auto_check_app_updates, Some(false));
     }
 }

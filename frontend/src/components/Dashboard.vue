@@ -138,7 +138,7 @@ const downloadLabel = computed(() => {
     </section>
 
     <section
-      v-if="runtime && (!runtime.installed || downloadActive || state.download?.stage === 'error')"
+      v-if="runtime?.probed && (!runtime.installed || downloadActive || state.download?.stage === 'error')"
       class="install-panel"
       aria-labelledby="install-title"
     >
@@ -159,7 +159,7 @@ const downloadLabel = computed(() => {
           size="small"
           :type="runtime.installed ? 'default' : 'primary'"
           :disabled="state.busy || hasRunningProcesses"
-          @click="store.installUpdate"
+          @click="store.installUpdate()"
         >
           {{ runtime.installed ? t("settings.installUpdate") : t("dashboard.installNow") }}
         </n-button>

@@ -445,9 +445,9 @@ async function checkForUpdate() {
   });
 }
 
-function checkAppUpdate(): Promise<api.AppReleaseCheck> {
+function checkAppUpdate(onLaunch = false): Promise<api.AppReleaseCheck> {
   if (!pendingAppUpdateCheck) {
-    pendingAppUpdateCheck = api.checkAppUpdate()
+    pendingAppUpdateCheck = api.checkAppUpdate(onLaunch)
       .then((release) => {
         state.appRelease = release;
         return release;
@@ -463,7 +463,7 @@ async function checkAppUpdateOnLaunch() {
   if (!api.isTauriApp() || checkedAppUpdateOnLaunch) return;
   checkedAppUpdateOnLaunch = true;
   try {
-    const release = await checkAppUpdate();
+    const release = await checkAppUpdate(true);
     if (release.updateAvailable && release.latestVersion) {
       state.appUpdateVersion = release.latestVersion;
     }
@@ -482,10 +482,10 @@ async function openAppUpdateReleases() {
   }
 }
 
-async function installUpdate() {
+async function installUpdate(onLaunch = false) {
   // The download runs in the background; progress arrives via onUpdateProgress.
   await act(async () => {
-    await api.installUpdate();
+    await api.installUpdate(onLaunch);
   });
 }
 

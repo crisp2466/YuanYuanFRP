@@ -146,7 +146,13 @@ pub async fn check_for_update(
 pub async fn check_app_update(
     state: State<'_, Arc<App>>,
     app: AppHandle,
+    on_launch: Option<bool>,
 ) -> Result<crate::update::AppReleaseCheck, String> {
+    if on_launch.unwrap_or_default()
+        && state.store.lock().await.settings().auto_check_app_updates != Some(true)
+    {
+        return Err("尚未允许自动检查应用更新".into());
+    }
     crate::update::check_app_release(&app.package_info().version.to_string())
         .await
         .inspect_err(|err| {
@@ -173,8 +179,15 @@ pub async fn open_app_releases() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn install_update(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
-    state.inner().install(&app).await
+pub async fn install_update(
+    state: State<'_, Arc<App>>,
+    app: AppHandle,
+    on_launch: Option<bool>,
+) -> Result<(), String> {
+    state
+        .inner()
+        .install(&app, on_launch.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]
