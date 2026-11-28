@@ -1,11 +1,11 @@
-//! Profile validation, mirroring the Go implementation.
+//! Profile validation for both the editor and the frpc process.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
-use std::str::FromStr;
 
 use crate::types::{
-    valid_proxy_types, Profile, ValidationIssue, PROXY_TYPE_HTTPS, PROXY_TYPE_HTTP,
-    PROXY_TYPE_TCP, PROXY_TYPE_UDP,
+    valid_proxy_types, Profile, ValidationIssue, PROXY_TYPE_HTTP, PROXY_TYPE_HTTPS, PROXY_TYPE_TCP,
+    PROXY_TYPE_UDP,
 };
 
 /// Returns every issue found in `profile`. `exclude_id` lets the duplicate-name
@@ -17,25 +17,27 @@ pub fn validate_profile(
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
 
+    if !profile.id.is_empty() && !valid_profile_id(&profile.id) {
+        issues.push(ValidationIssue {
+            field: "id".into(),
+            message: "配置标识无效".into(),
+        });
+    }
+
     let name = profile.name.trim();
     if name.is_empty() {
         issues.push(ValidationIssue {
             field: "name".into(),
             message: "配置名称不能为空".into(),
         });
-    } else {
-        for other in existing {
-            if other.id == exclude_id {
-                continue;
-            }
-            if other.name.trim().eq_ignore_ascii_case(name) {
-                issues.push(ValidationIssue {
-                    field: "name".into(),
-                    message: "配置名称已存在".into(),
-                });
-                break;
-            }
-        }
+    } else if existing.iter().any(|other| {
+        (exclude_id.is_empty() || other.id != exclude_id)
+            && other.name.trim().eq_ignore_ascii_case(name)
+    }) {
+        issues.push(ValidationIssue {
+            field: "name".into(),
+            message: "配置名称已存在".into(),
+        });
     }
 
     let addr = profile.server_addr.trim();
@@ -62,7 +64,9 @@ pub fn validate_profile(
     // tunnels afterwards. Requiring one here would deadlock the UI, because
     // tunnels can only be added to an already-saved profile.
 
-    let mut seen: Vec<String> = Vec::new();
+    let mut names = HashSet::new();
+    let mut remote_ports = HashSet::new();
+    let mut domains = HashSet::new();
     for (i, proxy) in profile.proxies.iter().enumerate() {
         // Disabled tunnels are not part of the generated config, so their
         // fields (and names) do not need to be valid.
@@ -77,16 +81,11 @@ pub fn validate_profile(
                 field: format!("{}.name", prefix),
                 message: "隧道名称不能为空".into(),
             });
-        } else {
-            let lower = proxy_name.to_lowercase();
-            if seen.contains(&lower) {
-                issues.push(ValidationIssue {
-                    field: format!("{}.name", prefix),
-                    message: "隧道名称重复".into(),
-                });
-            } else {
-                seen.push(lower);
-            }
+        } else if !names.insert(proxy_name.to_lowercase()) {
+            issues.push(ValidationIssue {
+                field: format!("{}.name", prefix),
+                message: "隧道名称重复".into(),
+            });
         }
 
         if !valid_proxy_types().contains(&proxy.proxy_type.as_str()) {
@@ -103,11 +102,8 @@ pub fn validate_profile(
             });
         }
 
-        let mut local_ip = proxy.local_ip.trim();
-        if local_ip.is_empty() {
-            local_ip = "127.0.0.1";
-        }
-        if IpAddr::from_str(local_ip).is_err() {
+        let local_ip = proxy.local_ip.trim();
+        if !local_ip.is_empty() && local_ip.parse::<IpAddr>().is_err() {
             issues.push(ValidationIssue {
                 field: format!("{}.localIP", prefix),
                 message: "本地 IP 格式无效".into(),
@@ -121,6 +117,11 @@ pub fn validate_profile(
                         field: format!("{}.remotePort", prefix),
                         message: "远程端口范围 1-65535".into(),
                     });
+                } else if !remote_ports.insert((proxy.proxy_type.as_str(), proxy.remote_port)) {
+                    issues.push(ValidationIssue {
+                        field: format!("{}.remotePort", prefix),
+                        message: "同类型隧道的远程端口不能重复".into(),
+                    });
                 }
             }
             PROXY_TYPE_HTTP | PROXY_TYPE_HTTPS => {
@@ -129,6 +130,29 @@ pub fn validate_profile(
                         field: format!("{}.customDomains", prefix),
                         message: "HTTP/HTTPS 隧道需要至少一个域名".into(),
                     });
+                } else {
+                    let mut invalid = false;
+                    let mut duplicate = false;
+                    for domain in &proxy.custom_domains {
+                        let domain = domain.trim();
+                        if !valid_custom_domain(domain) {
+                            invalid = true;
+                        } else if !domains
+                            .insert((proxy.proxy_type.as_str(), domain.to_ascii_lowercase()))
+                        {
+                            duplicate = true;
+                        }
+                    }
+                    if invalid || duplicate {
+                        issues.push(ValidationIssue {
+                            field: format!("{}.customDomains", prefix),
+                            message: if invalid {
+                                "自定义域名格式无效".into()
+                            } else {
+                                "同类型隧道的自定义域名不能重复".into()
+                            },
+                        });
+                    }
                 }
             }
             _ => {}
@@ -139,24 +163,47 @@ pub fn validate_profile(
 }
 
 fn valid_host(host: &str) -> bool {
-    if host.is_empty() {
+    host.parse::<IpAddr>().is_ok() || valid_dns_name(host)
+}
+
+fn valid_dns_name(name: &str) -> bool {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn valid_custom_domain(domain: &str) -> bool {
+    match domain.strip_prefix("*.") {
+        Some(suffix) => valid_dns_name(suffix),
+        None => domain == "*" || valid_host(domain),
+    }
+}
+
+/// Profile identifiers also serve as file names on Windows and Unix.
+pub(crate) fn valid_profile_id(id: &str) -> bool {
+    if id.is_empty()
+        || id.len() > 120
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
         return false;
     }
-    if IpAddr::from_str(host).is_ok() {
-        return true;
-    }
-    if host.contains(' ') || host.contains('/') {
-        return false;
-    }
-    if host.len() > 253 {
-        return false;
-    }
-    for label in host.split('.') {
-        if label.is_empty() || label.len() > 63 {
-            return false;
-        }
-    }
-    true
+
+    let id = id.to_ascii_uppercase();
+    !matches!(id.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !id
+            .strip_prefix("COM")
+            .or_else(|| id.strip_prefix("LPT"))
+            .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'1'..=b'9']))
 }
 
 #[cfg(test)]
@@ -179,6 +226,7 @@ mod tests {
                 local_port: 22,
                 remote_port: 6022,
                 custom_domains: vec![],
+                disabled: false,
             }],
             created_at: String::new(),
             updated_at: String::new(),
@@ -194,9 +242,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_names() {
         let p = base_profile();
-        let mut other = base_profile();
-        other.id = "p2".into();
-        let issues = validate_profile(&p, &[other], "p1");
+        let issues = validate_profile(&p, std::slice::from_ref(&p), "p1");
         assert!(issues.is_empty(), "self should be excluded");
 
         let mut other2 = base_profile();
@@ -219,5 +265,67 @@ mod tests {
         p.proxies[0].proxy_type = "http".into();
         let issues = validate_profile(&p, &[], "");
         assert!(issues.iter().any(|i| i.field.ends_with("customDomains")));
+    }
+
+    #[test]
+    fn validates_hostnames_and_ipv6_without_accepting_ports_or_urls() {
+        for host in ["frp.example.com.", "localhost", "127.0.0.1", "::1"] {
+            assert!(valid_host(host), "{host}");
+        }
+        for host in [
+            "-example.test",
+            "example.test:7000",
+            "example..test",
+            "example.test\tname",
+            "https://example.test",
+        ] {
+            assert!(!valid_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn validates_domains_and_finds_route_conflicts_by_protocol() {
+        let mut profile = base_profile();
+        let first = &mut profile.proxies[0];
+        first.proxy_type = PROXY_TYPE_HTTP.into();
+        first.custom_domains = vec!["  *.Example.TEST  ".into()];
+        let mut other = first.clone();
+        other.name = "site".into();
+        other.custom_domains = vec!["*.example.test".into()];
+        other.proxy_type = PROXY_TYPE_HTTPS.into();
+        profile.proxies.push(other);
+
+        assert!(validate_profile(&profile, &[], "").is_empty());
+
+        profile.proxies[1].proxy_type = PROXY_TYPE_HTTP.into();
+        let issues = validate_profile(&profile, &[], "");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field == "proxies[1].customDomains"));
+
+        profile.proxies[1].custom_domains = vec!["".into(), "https://example.test".into()];
+        let issues = validate_profile(&profile, &[], "");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field == "proxies[1].customDomains"));
+
+        profile.proxies[1].disabled = true;
+        assert!(validate_profile(&profile, &[], "").is_empty());
+    }
+
+    #[test]
+    fn finds_duplicate_remote_ports_only_within_the_same_protocol() {
+        let mut profile = base_profile();
+        let mut other = profile.proxies[0].clone();
+        other.name = "alternative".into();
+        other.proxy_type = PROXY_TYPE_UDP.into();
+        profile.proxies.push(other);
+        assert!(validate_profile(&profile, &[], "").is_empty());
+
+        profile.proxies[1].proxy_type = PROXY_TYPE_TCP.into();
+        let issues = validate_profile(&profile, &[], "");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field == "proxies[1].remotePort"));
     }
 }

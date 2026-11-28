@@ -2,8 +2,7 @@
 
 一个界面美观、资源占用低的 [FRP](https://github.com/fatedier/frp) 桌面客户端。
 
-基于 **Tauri 2 (Rust) + Vue 3 + TypeScript** 开发。它不重新编译、不内嵌 frp，
-而是调用**外部官方 `frpc` 进程**，并通过内置更新器自动跟随官方发布节奏更新。
+基于 **Tauri 2 (Rust) + Vue 3 + TypeScript** 开发。应用调用**外部官方 `frpc` 进程**，并提供安装和更新工具。
 
 > 💡 设计原则：保持客户端轻量，frpc 作为独立进程运行，客户端只负责配置生成、进程管理与日志转发。
 
@@ -12,14 +11,14 @@
 ## ✨ 功能特性
 
 - 🗂 **多 Profile 管理** —— 多个服务端/配置组一键切换，支持新建、复制、删除、激活
-- 📌 **托盘常驻 + 关闭最小化** —— 关闭窗口隐藏到系统托盘，不退出进程
+- 📌 **系统托盘** —— 可选择关闭窗口时驻留托盘，或退出并停止 frpc
 - 🚀 **开机自启** —— Windows 写注册表 `Run`
-- 📜 **实时日志流** —— 后端批量缓冲（200ms 一批）、事件推送，前端流畅滚动展示
+- 📜 **实时日志** —— 支持搜索、级别筛选、暂停和清空，保留最近 1000 条并遮盖当前配置的令牌
 - 🧩 **图形化配置 + 实时校验** —— 表单式填写，后端实时校验并生成标准 frpc TOML
 - 🌙 **深色模式** —— 默认深色主题，无边框自绘标题栏
 - 🌐 **多语言** —— 中英双语
 - ⬇️ **frpc 下载进度 + 国内加速源** —— 实时进度条，默认走国内镜像，失败自动回退官方源
-- 🔄 **内嵌 frpc 自动更新** —— 从 GitHub Releases 自动下载、校验（SHA256）、解压、替换
+- 🔄 **frpc 安装与更新** —— 可在启动时自动安装缺失或无法运行的 frpc。手动检查和安装更新时使用官方 SHA-256 校验，新文件通过版本自检后才替换现有文件
 
 ---
 
@@ -41,23 +40,21 @@ screenshots/
 
 ### 环境要求
 
-- **Node.js** 18+
-- **Rust** 1.77+（Windows 推荐 `x86_64-pc-windows-msvc`）
+- **Node.js** 20.19+（20.x）或 22.12+
+- **Rust** 1.90+（Windows 推荐 `x86_64-pc-windows-msvc`）
 - Windows 额外需要 **WebView2 Runtime**（Win11 自带）
 
 ### 开发
 
 ```bash
-cd frontend && npm install          # 安装前端依赖
-cd ../src-tauri
-cargo tauri dev                     # 或 npx tauri dev
+npm ci --prefix frontend
+node frontend/node_modules/@tauri-apps/cli/tauri.js dev
 ```
 
-### 打包
+### Windows 打包
 
 ```bash
-cd src-tauri
-cargo tauri build                   # 产出安装包与免安装 exe
+node frontend/node_modules/@tauri-apps/cli/tauri.js build
 # 产物：src-tauri/target/release/bundle/nsis/YuanYuanFRP_0.1.0_x64-setup.exe
 ```
 

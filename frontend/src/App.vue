@@ -15,6 +15,7 @@ import { t } from "./i18n";
 
 const store = useStore();
 const { state } = store;
+const proxyProfile = computed(() => state.appState?.profiles.find((p) => p.id === state.proxyProfileId) ?? null);
 
 onMounted(() => {
   store.init();
@@ -24,11 +25,29 @@ const isDark = computed(() => state.resolvedTheme === "dark");
 
 const themeOverrides = computed<GlobalThemeOverrides>(() => ({
   common: {
-    primaryColor: isDark.value ? "#52ffb3" : "#12b886",
-    primaryColorHover: isDark.value ? "#6dffbf" : "#20c997",
-    primaryColorPressed: isDark.value ? "#2bd49a" : "#099268",
-    borderRadius: "10px",
-    borderRadiusSmall: "8px",
+    fontFamily: "var(--yy-font)",
+    fontFamilyMono: "var(--yy-mono)",
+    primaryColor: isDark.value ? "#a4cdb4" : "#275f48",
+    primaryColorHover: isDark.value ? "#b5d8c3" : "#316f56",
+    primaryColorPressed: isDark.value ? "#88b49a" : "#204c3a",
+    primaryColorSuppl: isDark.value ? "#a4cdb4" : "#275f48",
+    successColor: isDark.value ? "#99c4a8" : "#286248",
+    warningColor: isDark.value ? "#dfb779" : "#805611",
+    errorColor: isDark.value ? "#ed9e97" : "#a13c36",
+    errorColorHover: isDark.value ? "#f5aca5" : "#b84a43",
+    errorColorPressed: isDark.value ? "#dc8982" : "#88302b",
+    textColor1: isDark.value ? "#eef0ea" : "#222822",
+    textColor2: isDark.value ? "#b3bbb1" : "#545f55",
+    textColor3: isDark.value ? "#a0aa9f" : "#606b61",
+    borderColor: isDark.value ? "#535c54" : "#c6cbc2",
+    dividerColor: isDark.value ? "#363d37" : "#dcded6",
+    bodyColor: isDark.value ? "#181b19" : "#f8f7f4",
+    cardColor: isDark.value ? "#212522" : "#ffffff",
+    modalColor: isDark.value ? "#212522" : "#ffffff",
+    popoverColor: isDark.value ? "#292e2a" : "#ffffff",
+    hoverColor: isDark.value ? "#2a312b" : "#e7e9e2",
+    borderRadius: "7px",
+    borderRadiusSmall: "6px",
   },
 }));
 
@@ -57,7 +76,7 @@ const topbarTitle = computed(() => {
           <Sidebar />
           <main class="main">
             <header class="topbar">
-              <div class="topbar-title">{{ topbarTitle }}</div>
+              <h1 class="topbar-title">{{ topbarTitle }}</h1>
             </header>
             <section class="content">
               <Dashboard v-if="state.view === 'dashboard'" />
@@ -72,13 +91,16 @@ const topbarTitle = computed(() => {
         :open="state.profileModalOpen"
         :profile="state.editingProfile"
         :is-new="state.profileIsNew"
+        :busy="state.busy"
         @save="store.saveProfile"
         @close="state.profileModalOpen = false"
       />
       <ProxyModal
         :open="state.proxyModalOpen"
         :proxy="state.editingProxy"
+        :profile="proxyProfile"
         :is-new="state.proxyIsNew"
+        :busy="state.busy"
         @save="store.saveProxy"
         @close="state.proxyModalOpen = false"
       />

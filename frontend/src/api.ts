@@ -114,6 +114,7 @@ export async function saveProfile(profile: Profile): Promise<Profile> {
 
 export async function deleteProfile(id: string): Promise<void> {
   if (isTauri) return invoke<void>("delete_profile", { id });
+  if (id === mockStateValue.activeProfileId) throw new Error("请先取消选择当前配置");
   mockStateValue.profiles = mockStateValue.profiles.filter((p) => p.id !== id);
 }
 
@@ -121,50 +122,68 @@ export async function duplicateProfile(id: string): Promise<Profile> {
   if (isTauri) return invoke<Profile>("duplicate_profile", { id });
   const src = mockStateValue.profiles.find((p) => p.id === id);
   if (!src) throw new Error("配置不存在");
-  const clone: Profile = {
+  const baseName = `${src.name} 副本`;
+  let name = baseName;
+  for (let suffix = 1; mockStateValue.profiles.some((p) => p.name === name); suffix++) {
+    name = `${baseName} ${suffix}`;
+  }
+  return saveMockProfile({
     ...src,
-    id: crypto.randomUUID(),
-    name: `${src.name} 副本`,
-    proxies: src.proxies.map((p) => ({ ...p, id: crypto.randomUUID() })),
-  };
-  mockStateValue.profiles.push(clone);
-  return clone;
+    id: "",
+    name,
+    proxies: src.proxies.map((p) => ({ ...p, id: "" })),
+  });
 }
 
 export async function activateProfile(id: string): Promise<void> {
   if (isTauri) return invoke<void>("activate_profile", { id });
+  if (!id && mockStateValue.running) throw new Error("请先停止 frpc");
+  if (id && !mockStateValue.profiles.some((p) => p.id === id)) throw new Error("配置不存在");
+  if (id === mockStateValue.activeProfileId) return;
   mockStateValue.activeProfileId = id;
+  if (mockStateValue.running) await restart();
 }
 
 export async function start(): Promise<void> {
   if (isTauri) return invoke<void>("start");
+  if (!mockStateValue.activeProfileId) throw new Error("请先选择一个配置");
+  if (!mockStateValue.runtime.installed) throw new Error("请先安装 frpc");
   mockStateValue.running = true;
   mockStateValue.status = "running";
+  mockStateValue.runtime.startedAt = new Date().toISOString();
+  mockStateValue.runtime.pid = 1000;
+  addMockLog("frpc 已启动（预览模式）");
 }
 
 export async function stop(): Promise<void> {
   if (isTauri) return invoke<void>("stop");
+  if (mockStateValue.running) addMockLog("frpc 已停止（预览模式）");
   mockStateValue.running = false;
   mockStateValue.status = "stopped";
+  mockStateValue.runtime.startedAt = "";
+  mockStateValue.runtime.pid = 0;
 }
 
 export async function restart(): Promise<void> {
   if (isTauri) return invoke<void>("restart");
-  mockStateValue.status = "running";
+  await stop();
+  await start();
 }
 
 export async function getLogs(): Promise<LogEntry[]> {
   if (isTauri) return invoke<LogEntry[]>("get_logs");
-  return mockLogs();
+  return mockLogEntries.slice();
 }
 
-export async function clearLogs(): Promise<void> {
-  if (isTauri) return invoke<void>("clear_logs");
+export async function clearLogs(): Promise<number> {
+  if (isTauri) return invoke<number>("clear_logs");
+  mockLogEntries.length = 0;
+  return mockNextLogId;
 }
 
 export async function validateProfile(profile: Profile): Promise<ValidationIssue[]> {
   if (isTauri) return invoke<ValidationIssue[]>("validate_profile", { profile });
-  return [];
+  return validateMockProfile(profile);
 }
 
 export async function updateSettings(settings: Settings): Promise<void> {
@@ -174,11 +193,12 @@ export async function updateSettings(settings: Settings): Promise<void> {
 
 export async function checkForUpdate(): Promise<RuntimeInfo> {
   if (isTauri) return invoke<RuntimeInfo>("check_for_update");
-  return { ...mockStateValue.runtime, latestVersion: "0.72.0", updateAvailable: true };
+  return { ...mockStateValue.runtime };
 }
 
 export async function installUpdate(): Promise<void> {
   if (isTauri) return invoke<void>("install_update");
+  if (mockStateValue.running) throw new Error("请先停止 frpc 再更新");
   mockStateValue.runtime = {
     ...mockStateValue.runtime,
     installed: true,
@@ -186,6 +206,7 @@ export async function installUpdate(): Promise<void> {
     latestVersion: "0.72.0",
     updateAvailable: false,
   };
+  addMockLog("frpc 已安装（预览模式）");
 }
 
 export async function hideWindow(): Promise<void> {
@@ -210,31 +231,25 @@ export async function openConfigFile(profileId: string, reveal = false): Promise
 // Events
 // ---------------------------------------------------------------------------
 
-function subscribe<T>(event: string, cb: (payload: T) => void): Unsubscribe {
+async function subscribe<T>(event: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   if (!isTauri) return () => {};
-  let unlisten: UnlistenFn | null = null;
-  let disposed = false;
-  listen<T>(event, (e) => {
-    if (e.payload) cb(e.payload);
-  }).then((fn) => {
-    if (disposed) fn();
-    else unlisten = fn;
-  });
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  const unlisten: UnlistenFn = await listen<T>(event, (e) => cb(e.payload));
+  return unlisten;
 }
 
-export function onStateChange(cb: (state: AppState) => void): Unsubscribe {
+export function onStateChange(cb: (state: AppState) => void): Promise<Unsubscribe> {
   return subscribe<AppState>("state:changed", cb);
 }
 
-export function onLogsBatch(cb: (logs: LogEntry[]) => void): Unsubscribe {
+export function onLogsBatch(cb: (logs: LogEntry[]) => void): Promise<Unsubscribe> {
+  if (!isTauri) {
+    mockLogSubscribers.add(cb);
+    return Promise.resolve(() => { mockLogSubscribers.delete(cb); });
+  }
   return subscribe<LogEntry[]>("logs:batch", cb);
 }
 
-export function onUpdateProgress(cb: (progress: DownloadProgress) => void): Unsubscribe {
+export function onUpdateProgress(cb: (progress: DownloadProgress) => void): Promise<Unsubscribe> {
   return subscribe<DownloadProgress>("update:progress", cb);
 }
 
@@ -326,21 +341,82 @@ function mockState(): AppState {
   return JSON.parse(JSON.stringify(mockStateValue));
 }
 
+let mockNextProfileId = 0;
+
 function saveMockProfile(profile: Profile): Profile {
-  const idx = mockStateValue.profiles.findIndex((p) => p.id === profile.id);
-  if (idx >= 0) {
-    mockStateValue.profiles[idx] = { ...profile };
-  } else {
-    const id = profile.id || crypto.randomUUID();
-    mockStateValue.profiles.push({ ...profile, id });
-    profile.id = id;
+  if (mockStateValue.running && profile.id === mockStateValue.activeProfileId) {
+    throw new Error("请先停止运行中的配置再修改");
   }
-  return profile;
+  const [issue] = validateMockProfile(profile);
+  if (issue) throw new Error(issue.message);
+  const idx = mockStateValue.profiles.findIndex((p) => p.id === profile.id);
+  const now = new Date().toISOString();
+  const saved: Profile = {
+    ...profile,
+    id: profile.id || `demo-profile-${++mockNextProfileId}`,
+    name: profile.name.trim(),
+    serverAddr: profile.serverAddr.trim(),
+    proxies: profile.proxies.map((p, index) => ({
+      ...p,
+      id: p.id || `demo-tunnel-${++mockNextProfileId}-${index}`,
+      name: p.name.trim(),
+      localIP: p.localIP.trim() || "127.0.0.1",
+      customDomains: p.customDomains.slice(),
+    })),
+    createdAt: idx >= 0 ? mockStateValue.profiles[idx].createdAt : now,
+    updatedAt: now,
+  };
+  if (idx >= 0) {
+    mockStateValue.profiles[idx] = saved;
+  } else {
+    mockStateValue.profiles.push(saved);
+  }
+  return saved;
 }
 
-function mockLogs(): LogEntry[] {
-  return [
-    { id: 1, time: "2026-11-26T13:00:00Z", level: "info", message: "[I] frpc 已启动（预览模式）" },
-    { id: 2, time: "2026-11-26T13:00:01Z", level: "info", message: "[I] login to server success" },
-  ];
+function validateMockProfile(profile: Profile): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const add = (field: string, message: string) => issues.push({ field, message });
+  const validPort = (value: number) => Number.isInteger(value) && value > 0 && value <= 65535;
+  const name = profile.name.trim().toLowerCase();
+  if (!name) add("name", "配置名称不能为空");
+  else if (mockStateValue.profiles.some((p) => p.id !== profile.id && p.name.toLowerCase() === name)) {
+    add("name", "配置名称已存在");
+  }
+  const host = profile.serverAddr.trim();
+  if (!host) add("serverAddr", "服务器地址不能为空");
+  else if (!/^[\p{L}\d.:_-]+$/u.test(host)) add("serverAddr", "服务器地址应为域名或 IP");
+  if (!validPort(profile.serverPort)) add("serverPort", "端口范围 1-65535");
+
+  const names = new Set<string>();
+  for (const [index, tunnel] of profile.proxies.entries()) {
+    if (tunnel.disabled) continue;
+    const field = `proxies[${index}].`;
+    const tunnelName = tunnel.name.trim().toLowerCase();
+    if (!tunnelName) add(`${field}name`, "隧道名称不能为空");
+    else if (names.has(tunnelName)) add(`${field}name`, "隧道名称重复");
+    names.add(tunnelName);
+    if (!validPort(tunnel.localPort)) add(`${field}localPort`, "本地端口范围 1-65535");
+    if (tunnel.type === "http" || tunnel.type === "https") {
+      if (!tunnel.customDomains.some((domain) => domain.trim())) {
+        add(`${field}customDomains`, "HTTP/HTTPS 隧道需要至少一个域名");
+      }
+    } else if (!validPort(tunnel.remotePort)) {
+      add(`${field}remotePort`, "远程端口范围 1-65535");
+    }
+  }
+  return issues;
+}
+
+const mockLogEntries: LogEntry[] = [
+  { id: 1, time: new Date().toISOString(), level: "info", message: "已进入浏览器预览模式" },
+];
+const mockLogSubscribers = new Set<(batch: LogEntry[]) => void>();
+let mockNextLogId = 1;
+
+function addMockLog(message: string) {
+  const entry: LogEntry = { id: ++mockNextLogId, time: new Date().toISOString(), level: "info", message };
+  mockLogEntries.push(entry);
+  if (mockLogEntries.length > 1000) mockLogEntries.shift();
+  for (const cb of mockLogSubscribers) cb([entry]);
 }

@@ -1,14 +1,14 @@
-//! Bounded log ring with batched delivery to the UI, so a chatty frpc process
-//! does not trigger one DOM update per line.
+//! A bounded log history with batched delivery to the UI.
 
 use std::collections::VecDeque;
+use std::iter::Peekable;
+use std::str::Chars;
 use std::sync::Mutex;
 
 use crate::store::now_rfc3339;
-
 use crate::types::LogEntry;
 
-const MAX_PENDING: usize = 200;
+const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 
 pub struct LogHub {
     cap: usize,
@@ -17,8 +17,8 @@ pub struct LogHub {
 
 struct Inner {
     entries: VecDeque<LogEntry>,
-    next_id: i64,
-    pending: Vec<LogEntry>,
+    last_id: i64,
+    delivered_through: i64,
 }
 
 impl LogHub {
@@ -27,33 +27,59 @@ impl LogHub {
             cap,
             inner: Mutex::new(Inner {
                 entries: VecDeque::with_capacity(cap.min(1024)),
-                next_id: 0,
-                pending: Vec::new(),
+                last_id: 0,
+                delivered_through: 0,
             }),
         }
     }
 
-    /// Appends one output line, detecting its level.
-    pub fn add(&self, line: &str) {
-        let line = strip_ansi(line.trim_end_matches(['\r', '\n']));
-        if line.is_empty() {
+    pub fn add_with_level(&self, level: &str, line: &str) {
+        let level = match level {
+            "error" => "error",
+            "warning" | "warn" => "warning",
+            "debug" | "trace" => "debug",
+            _ => "info",
+        };
+        self.append(level, sanitize(line));
+    }
+
+    pub fn add_frpc_line(&self, line: &str, token: &str, is_stderr: bool) {
+        let mut line = sanitize(line);
+        let level = frpc_level(&line, is_stderr);
+        if !token.is_empty() {
+            // Match the token in the same display form as the incoming line.
+            let display_token = sanitize(token);
+            if !display_token.is_empty() && line.contains(&display_token) {
+                line = line.replace(&display_token, "[REDACTED]");
+            }
+        }
+        self.append(level, line);
+    }
+
+    fn append(&self, level: &str, mut message: String) {
+        if message.trim().is_empty() {
             return;
         }
-        let level = detect_level(&line);
+        if message.len() > MAX_MESSAGE_BYTES {
+            let mut end = MAX_MESSAGE_BYTES - '…'.len_utf8();
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.truncate(end);
+            message.push('…');
+            message.shrink_to_fit();
+        }
         if let Ok(mut inner) = self.inner.lock() {
-            inner.next_id += 1;
-            let entry = LogEntry {
-                id: inner.next_id,
+            inner.last_id += 1;
+            let id = inner.last_id;
+            inner.entries.push_back(LogEntry {
+                id,
                 time: now_rfc3339(),
                 level: level.to_string(),
-                message: line,
-            };
-            inner.entries.push_back(entry.clone());
-            while inner.entries.len() > self.cap {
+                message,
+            });
+            if inner.entries.len() > self.cap {
                 inner.entries.pop_front();
-            }
-            if inner.pending.len() < MAX_PENDING {
-                inner.pending.push(entry);
             }
         }
     }
@@ -65,58 +91,210 @@ impl LogHub {
             .unwrap_or_default()
     }
 
-    pub fn clear(&self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.entries.clear();
-            inner.pending.clear();
-        }
+    /// Returns the last cleared ID so the UI can ignore in-flight old batches.
+    pub fn clear(&self) -> i64 {
+        let Ok(mut inner) = self.inner.lock() else {
+            return 0;
+        };
+        inner.entries.clear();
+        inner.delivered_through = inner.last_id;
+        inner.last_id
     }
 
-    /// Takes the pending batch for delivery.
+    /// Delivers the range still in the history ring since the previous batch.
     pub fn take_batch(&self) -> Vec<LogEntry> {
         let Ok(mut inner) = self.inner.lock() else {
             return Vec::new();
         };
-        std::mem::take(&mut inner.pending)
+        if inner.delivered_through == inner.last_id {
+            return Vec::new();
+        }
+        let batch = inner
+            .entries
+            .iter()
+            .filter(|entry| entry.id > inner.delivered_through)
+            .cloned()
+            .collect();
+        inner.delivered_through = inner.last_id;
+        batch
     }
 }
 
-/// Removes ANSI SGR escape sequences (`ESC [ ... m`) so colourised frpc output
-/// renders as plain text in the log panel.
-fn strip_ansi(input: &str) -> String {
-    if !input.contains('\u{1b}') {
-        return input.to_string();
-    }
+/// Produces one printable line and removes styling, OSC hyperlinks, and other
+/// terminal controls before the message reaches the application or an export.
+fn sanitize(input: &str) -> String {
+    let input = input.trim_end_matches(['\r', '\n']);
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch != '\u{1b}' {
-            out.push(ch);
-            continue;
-        }
-        // CSI sequence: ESC [ params letter
-        if chars.peek() == Some(&'[') {
-            chars.next();
-            while let Some(&next) = chars.peek() {
-                chars.next();
-                if next.is_ascii_alphabetic() {
-                    break;
+        match ch {
+            '\u{1b}' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    skip_csi(&mut chars);
                 }
+                Some(']') => {
+                    chars.next();
+                    skip_control_string(&mut chars);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    chars.next();
+                    skip_control_string(&mut chars);
+                }
+                Some('\u{20}'..='\u{2f}' | '\u{40}'..='\u{5f}') => {
+                    skip_escape(&mut chars);
+                }
+                _ => {}
+            },
+            '\u{9b}' => skip_csi(&mut chars),
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => {
+                skip_control_string(&mut chars);
             }
+            '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
+            ch if ch.is_control() => {}
+            ch => out.push(ch),
         }
     }
     out
 }
 
-fn detect_level(line: &str) -> &'static str {
-    let lower = line.to_lowercase();
-    if line.contains("[E]") || lower.contains("error") {
-        "error"
-    } else if line.contains("[W]") || lower.contains("warn") {
-        "warning"
-    } else if line.contains("[D]") {
-        "debug"
-    } else {
-        "info"
+fn skip_csi(chars: &mut Peekable<Chars<'_>>) {
+    while chars
+        .next_if(|ch| matches!(ch, '\u{20}'..='\u{3f}'))
+        .is_some()
+    {}
+    chars.next_if(|ch| matches!(ch, '\u{40}'..='\u{7e}'));
+}
+
+fn skip_escape(chars: &mut Peekable<Chars<'_>>) {
+    while chars
+        .next_if(|ch| matches!(ch, '\u{20}'..='\u{2f}'))
+        .is_some()
+    {}
+    chars.next_if(|ch| matches!(ch, '\u{30}'..='\u{7e}'));
+}
+
+fn skip_control_string(chars: &mut Peekable<Chars<'_>>) {
+    while let Some(ch) = chars.next() {
+        if matches!(ch, '\u{7}' | '\u{9c}') || (ch == '\u{1b}' && chars.next_if_eq(&'\\').is_some())
+        {
+            break;
+        }
+    }
+}
+
+fn frpc_level(line: &str, is_stderr: bool) -> &'static str {
+    let mut fields = line.split_ascii_whitespace();
+    let marker = match (fields.next(), fields.next(), fields.next()) {
+        (Some(date), Some(time), Some(marker))
+            if matches!(
+                date.as_bytes(),
+                [_, _, _, _, b'-' | b'/', _, _, b'-' | b'/', _, _]
+            ) && matches!(time.as_bytes(), [_, _, b':', _, _, b':', _, _, ..]) =>
+        {
+            marker
+        }
+        (Some(marker), _, _) => marker,
+        _ => "",
+    };
+    match marker {
+        "[E]" => "error",
+        "[W]" => "warning",
+        "[T]" | "[D]" => "debug",
+        "[I]" => "info",
+        _ if is_stderr => "warning",
+        _ => "info",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivers_bursts_across_the_retained_history_without_duplicates() {
+        let logs = LogHub::new(500);
+        for index in 0..550 {
+            logs.add_with_level("info", &format!("line {index}"));
+        }
+        let ids: Vec<_> = logs
+            .take_batch()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(ids, (51..=550).collect::<Vec<_>>());
+        assert!(logs.take_batch().is_empty());
+        assert_eq!(logs.history().len(), 500);
+
+        logs.add_with_level("info", "next line");
+        let batch = logs.take_batch();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, 551);
+    }
+
+    #[test]
+    fn clear_discards_undelivered_entries_and_preserves_the_id_boundary() {
+        let logs = LogHub::new(10);
+        logs.add_with_level("info", "already sent");
+        let sent = logs.take_batch();
+        logs.add_with_level("info", "still waiting");
+
+        let cleared = logs.clear();
+        assert_eq!(cleared, 2);
+        assert!(sent[0].id <= cleared);
+        assert!(logs.take_batch().is_empty());
+        assert!(logs.history().is_empty());
+
+        logs.add_with_level("info", "new line");
+        assert_eq!(logs.take_batch()[0].id, cleared + 1);
+    }
+
+    #[test]
+    fn reads_the_frpc_header_and_uses_the_stream_as_a_fallback() {
+        let logs = LogHub::new(10);
+        logs.add_frpc_line(
+            "2026-11-28 12:34:56.789 \u{1b}[32m[I]\u{1b}[m [service.go:11] error warning [E]",
+            "",
+            true,
+        );
+        logs.add_frpc_line("2026/11/28 12:34:57 [E] a failure", "", false);
+        logs.add_frpc_line("[D] retry", "", false);
+        logs.add_frpc_line("frpc could not open the configuration", "", true);
+        logs.add_frpc_line("the error counter resets", "", false);
+        logs.add_with_level("error", "installation failed");
+
+        let batch = logs.take_batch();
+        let levels: Vec<_> = batch.iter().map(|entry| entry.level.as_str()).collect();
+        assert_eq!(
+            levels,
+            ["info", "error", "debug", "warning", "info", "error"]
+        );
+    }
+
+    #[test]
+    fn strips_terminal_controls_and_redacts_tokens_before_storage() {
+        let logs = LogHub::new(10);
+        logs.add_frpc_line(
+            concat!(
+                "\u{1b}]8;;https://example.org/private\u{7}link\u{1b}]8;;\u{1b}\\ ",
+                "test\u{1b}[31m token\u{1b}[m\u{9b}2~\r\nsecond\u{202e} line\u{0}",
+            ),
+            "test token",
+            false,
+        );
+        logs.add_with_level("info", "\u{1b}[0m\t\r\n");
+        let history = logs.history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].message, "link [REDACTED]  second line");
+    }
+
+    #[test]
+    fn bounds_large_utf8_messages_at_a_character_boundary() {
+        let logs = LogHub::new(10);
+        logs.add_with_level("info", &"日志".repeat(MAX_MESSAGE_BYTES));
+        let batch = logs.take_batch();
+        assert!(batch[0].message.len() <= MAX_MESSAGE_BYTES);
+        assert!(batch[0].message.ends_with('…'));
     }
 }

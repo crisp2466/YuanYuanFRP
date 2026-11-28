@@ -3,14 +3,15 @@ import { ref, onMounted, onUnmounted } from "vue";
 import { Minus, Square, Copy, X } from "lucide-vue-next";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { t } from "../i18n";
+import { isTauriApp } from "../api";
 
-const win = getCurrentWindow();
+const win = isTauriApp() ? getCurrentWindow() : null;
 const maximized = ref(false);
 let poll: ReturnType<typeof setInterval> | null = null;
 
 async function refreshMaximised() {
   try {
-    maximized.value = await win.isMaximized();
+    maximized.value = (await win?.isMaximized()) ?? false;
   } catch {
     /* ignore */
   }
@@ -18,7 +19,7 @@ async function refreshMaximised() {
 
 async function minimise() {
   try {
-    await win.minimize();
+    await win?.minimize();
   } catch {
     /* ignore */
   }
@@ -26,7 +27,7 @@ async function minimise() {
 
 async function toggleMaximise() {
   try {
-    await win.toggleMaximize();
+    await win?.toggleMaximize();
     setTimeout(refreshMaximised, 120);
   } catch {
     /* ignore */
@@ -36,13 +37,14 @@ async function toggleMaximise() {
 async function close() {
   // Emits CloseRequested, which the Rust side turns into "hide to tray".
   try {
-    await win.close();
+    await win?.close();
   } catch {
     /* ignore */
   }
 }
 
 onMounted(() => {
+  if (!win) return;
   refreshMaximised();
   poll = setInterval(refreshMaximised, 800);
 });
@@ -58,7 +60,7 @@ onUnmounted(() => {
       <img class="titlebar-mark" src="/icon.png" alt="" data-tauri-drag-region />
       <span class="titlebar-title" data-tauri-drag-region>{{ t("app.name") }}</span>
     </div>
-    <div class="titlebar-controls">
+    <div v-if="win" class="titlebar-controls">
       <button class="tb-btn" :title="t('titlebar.minimize')" @click="minimise">
         <Minus :size="16" />
       </button>

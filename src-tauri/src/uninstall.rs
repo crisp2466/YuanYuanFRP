@@ -1,153 +1,111 @@
-//! Command-line uninstaller, invoked as `yuanyuanfrp.exe --uninstall [--yes]`.
+//! Command-line entry point for the registered per-user NSIS uninstaller.
 
-use std::process::Command;
+#[cfg(any(windows, test))]
+use std::{fs, io, path::Path, process::Command};
 
-const APP_NAME: &str = "YuanYuanFRP";
+#[cfg(windows)]
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\YuanYuanFRP";
 
-/// Runs PowerShell with a script, hiding the window.
-fn powershell(script: &str) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        script,
-    ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+#[cfg(any(windows, test))]
+fn uninstall_command(exe: &Path, install_dir: &Path, assume_yes: bool) -> io::Result<Command> {
+    let exe = exe.canonicalize()?;
+    let install_dir = install_dir.canonicalize()?;
+    if exe.parent() != Some(install_dir.as_path()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "当前程序不在注册的 YuanYuanFRP 安装目录中",
+        ));
     }
-    cmd.output()
+
+    let uninstaller = install_dir.join("uninstall.exe");
+    if !fs::symlink_metadata(&uninstaller)?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "安装目录中的卸载程序无效",
+        ));
+    }
+
+    let mut command = Command::new(uninstaller);
+    command.current_dir(std::env::temp_dir());
+    if assume_yes {
+        command.arg("/S");
+    }
+    Ok(command)
 }
 
-fn remove_shortcuts() -> Result<(), String> {
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$name = '{name}'
-$desktop = [Environment]::GetFolderPath('Desktop')
-if ($desktop) {{ Remove-Item -LiteralPath (Join-Path $desktop ($name + '.lnk')) -Force }}
-$programs = [Environment]::GetFolderPath('Programs')
-if ($programs) {{
-  $folder = Join-Path $programs $name
-  Remove-Item -LiteralPath (Join-Path $folder ($name + '.lnk')) -Force
-  if ((Test-Path -LiteralPath $folder) -and -not (Get-ChildItem -LiteralPath $folder -Force)) {{
-    Remove-Item -LiteralPath $folder -Force
-  }}
-}}
-exit 0
-"#,
-        name = APP_NAME
-    );
-    powershell(&script).map_err(|e| e.to_string())?;
+#[cfg(windows)]
+fn launch(assume_yes: bool) -> io::Result<()> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = hkcu.open_subkey(UNINSTALL_KEY)?;
+    // NSIS quotes the path when writing InstallLocation.
+    let registered_dir: String = key.get_value("InstallLocation")?;
+    let registered_dir = registered_dir.trim_matches('"');
+    let exe = std::env::current_exe()?;
+    let mut command = uninstall_command(&exe, Path::new(registered_dir), assume_yes)?;
+    // Exit promptly so NSIS can remove the executable that launched it.
+    command.spawn()?;
     Ok(())
 }
 
-fn remove_run_entry() -> Result<(), String> {
-    let script = format!(
-        r#"
-Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name '{name}' -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\{key}' -Recurse -Force -ErrorAction SilentlyContinue
-exit 0
-"#,
-        name = APP_NAME,
-        key = UNINSTALL_KEY
-    );
-    powershell(&script).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-fn stop_running_instances() {
-    let _ = powershell("Get-Process -Name 'YuanYuanFRP','yuanyuanfrp','frpc' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0");
-}
-
-fn remove_install_dir(dir: &std::path::Path) {
-    // A running exe cannot delete itself, so hand the removal to a detached
-    // PowerShell that retries briefly.
-    let quoted = dir.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        r#"
-Start-Sleep -Seconds 2
-for ($i = 0; $i -lt 15; $i++) {{
-  if (-not (Test-Path -LiteralPath '{q}')) {{ break }}
-  Remove-Item -LiteralPath '{q}' -Recurse -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 600
-}}
-"#,
-        q = quoted
-    );
-
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        &script,
-    ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
-    }
-    let _ = cmd.spawn();
-}
-
-fn confirm() -> bool {
-    // MessageBoxW: MB_YESNO | MB_ICONQUESTION
-    let script = format!(
-        r#"
-Add-Type -AssemblyName System.Windows.Forms
-$r = [System.Windows.Forms.MessageBox]::Show('确定要卸载 {name} 吗？','卸载 {name}',4,32)
-if ($r -eq 'Yes') {{ exit 0 }} else {{ exit 1 }}
-"#,
-        name = APP_NAME
-    );
-    match powershell(&script) {
-        Ok(out) => out.status.success(),
-        Err(_) => false,
-    }
-}
-
-/// Entry point for `--uninstall`. Returns the process exit code.
+/// Return success when NSIS was launched. NSIS owns the cleanup and its exit status.
+#[cfg(windows)]
 pub fn run(assume_yes: bool) -> i32 {
-    if !assume_yes && !confirm() {
-        return 1;
-    }
-
-    stop_running_instances();
-    let _ = remove_shortcuts();
-    let _ = remove_run_entry();
-
-    let install_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-
-    // Delete everything we can immediately, then schedule the rest.
-    if let Some(dir) = &install_dir {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    let _ = std::fs::remove_dir_all(&path);
-                } else {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
+    match launch(assume_yes) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("无法启动 YuanYuanFRP 卸载程序: {error}");
+            1
         }
-        remove_install_dir(dir);
     }
+}
 
-    0
+#[cfg(not(windows))]
+pub fn run(_assume_yes: bool) -> i32 {
+    eprintln!("YuanYuanFRP 的 NSIS 卸载命令仅适用于 Windows");
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_only_the_registered_uninstaller_and_preserves_silent_mode() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "yuanyuanfrp-uninstall-test-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let result = (|| {
+            let installed = root.join("installed");
+            let portable = root.join("portable");
+            fs::create_dir(&installed)?;
+            fs::create_dir(&portable)?;
+            let installed_exe = installed.join("yuanyuanfrp.exe");
+            let portable_exe = portable.join("yuanyuanfrp.exe");
+            let uninstaller = installed.join("uninstall.exe");
+            for path in [&installed_exe, &portable_exe, &uninstaller] {
+                fs::write(path, b"fixture")?;
+            }
+
+            let quiet = uninstall_command(&installed_exe, &installed, true)?;
+            assert_eq!(quiet.get_program(), uninstaller.canonicalize()?.as_os_str());
+            assert_eq!(quiet.get_args().collect::<Vec<_>>(), ["/S"]);
+            let interactive = uninstall_command(&installed_exe, &installed, false)?;
+            assert_eq!(interactive.get_args().count(), 0);
+            assert!(uninstall_command(&portable_exe, &installed, true).is_err());
+
+            fs::remove_file(&uninstaller)?;
+            assert!(uninstall_command(&installed_exe, &installed, true).is_err());
+            Ok::<_, io::Error>(())
+        })();
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+    }
 }
