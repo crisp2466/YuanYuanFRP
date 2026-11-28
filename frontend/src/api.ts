@@ -360,7 +360,7 @@ const mockStateValue: AppState = {
   status: "stopped",
   settings: {
     language: "zh-CN",
-    theme: "dark",
+    theme: "system",
     closeToTray: true,
     autoStart: false,
     autoConnect: false,
