@@ -31,6 +31,7 @@ ManifestDPIAwareness PerMonitorV2
 !include "StrFunc.nsh"
 ${StrCase}
 ${StrLoc}
+${UnStrLoc}
 
 {{#if installer_hooks}}
 !include "{{installer_hooks}}"
@@ -562,6 +563,8 @@ LangString YYDefenderExclusion ${LANG_SIMPCHINESE} "将安装目录与 frpc 目�
 LangString YYDefenderExclusion ${LANG_ENGLISH} "Add the install and frpc folders to Windows Security exclusions (asks for administrator approval)"
 LangString YYUninstallNeedAdmin ${LANG_SIMPCHINESE} "卸载为所有用户安装的版本需要管理员权限。"
 LangString YYUninstallNeedAdmin ${LANG_ENGLISH} "Removing an all-users installation requires administrator rights."
+LangString YYElevationDeclined ${LANG_SIMPCHINESE} "没有获得管理员权限，将只为当前用户安装。如需为所有用户安装，请重新选择并同意授权。"
+LangString YYElevationDeclined ${LANG_ENGLISH} "Administrator rights were not granted, so only this user will get the app. Choose all users again if you want it for everyone."
 
 ; ---------------------------------------------------------------------------
 ; Install mode page: per-user by default, elevation only when requested.
@@ -605,12 +608,13 @@ Function YYModePageLeave
       ; window first: ShellExecute waits for the consent prompt and would
       ; otherwise leave a half-rendered page on screen.
       HideWindow
-      ExecShell "runas" "$EXEPATH" "/AllUsers /YYELEVATED /LANG=${LANGUAGE}"
+      ExecShell "runas" "$EXEPATH" "/AllUsers /YYELEVATED /LANG=$LANGUAGE"
       ${IfNot} ${Errors}
         Quit
       ${EndIf}
       BringToFront
-      ; Elevation was declined: fall back to a per-user install.
+      ; Elevation was declined: say so instead of quietly changing the scope.
+      MessageBox MB_ICONINFORMATION "$(YYElevationDeclined)" /SD IDOK
       StrCpy $YYAllUsers 0
       !insertmacro YY_APPLY_CONTEXT
       StrCpy $INSTDIR "${PLACEHOLDER_INSTALL_DIR}"
@@ -1109,6 +1113,14 @@ Function un.onInit
       ${If} $1 != ""
         StrCpy $YYAllUsers 1
       ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ; The uninstaller always knows where it lives: anything under Program Files
+  ; is per-machine even when the registry record is missing or damaged.
+  ${If} $YYAllUsers = 0
+    ${UnStrLoc} $2 $INSTDIR "$PROGRAMFILES64\" ">"
+    ${If} $2 == "0"
+      StrCpy $YYAllUsers 1
     ${EndIf}
   ${EndIf}
 

@@ -29,7 +29,7 @@
 - 配置校验允许空隧道列表，先建配置再加隧道；不要恢复“至少一个隧道”的硬校验。
 - Defender 排除项需要管理员权限：per-machine 安装已提权时直接添加，per-user 由 `defender.ps1` 额外请求一次 UAC，失败静默即可；不要改成强制管理员安装。安装与卸载都要把 `$INSTDIR` 和 `%APPDATA%\YuanYuanFRP\bin` 两处一起加/删（卸载时再加 `%APPDATA%\cn.yuanyuan.frp\bin` 旧路径），且多条路径拼成一个 `-TargetPath` 参数用 `|` 分隔（`powershell -File` 重复同名参数会直接报错）。
 - 安装模式固定 `installMode: "both"`：per-machine 装到 `C:\Program Files\YuanYuanFRP`（HKLM），per-user 默认 `%LOCALAPPDATA%\YuanYuanFRP`（HKCU，会沿用上次安装位置）。`uninstall.rs` 必须能同时找到 HKCU、HKLM 64/32 位视图下的卸载项，并按 `InstallLocation` 校验当前 exe；CreateProcess 遇到 740 时用 ShellExecute `runas` 兜底提权。
-- 安装器用自定义模板 `src-tauri/windows/installer/installer.nsi`（基于上游 Tauri v2.12.7，不要回退内置模板）：始终以普通权限启动（`RequestExecutionLevel user`，不再用 MultiUser.nsh）；安装范围页默认“仅为我”，选“所有用户”才 `ExecShell runas` 带 `/YYELEVATED` 自重启继续；静默/被动 `/AllUsers` 同样先自提权。范围写入卸载键 `InstallMode`（`all`/`current`），卸载器据此切换 HKLM/HKCU，per-machine 卸载需自身 runas 提权。
+- 安装器用自定义模板 `src-tauri/windows/installer/installer.nsi`（基于上游 Tauri v2.12.7，不要回退内置模板）：始终以普通权限启动（`RequestExecutionLevel user`，不再用 MultiUser.nsh）；安装范围页默认“仅为我”，选“所有用户”才 `ExecShell runas` 带 `/YYELEVATED` 自重启继续；静默/被动 `/AllUsers` 同样先自提权。范围写入卸载键 `InstallMode`（`all`/`current`），卸载器据此切换 HKLM/HKCU（注册表记录缺失时按 `$INSTDIR` 是否在 `$PROGRAMFILES64` 下兜底判定），per-machine 卸载需自身 runas 提权。安装器是 32 位进程，读写注册表前必须 `SetRegView 64`，否则全用户卸载键会落进 `WOW6432Node`；NSIS 里传运行时变量用 `$LANGUAGE` 而不是 `${LANGUAGE}`。
 - 安装器选项页（目录页之后）两个默认勾选的复选框：开始菜单快捷方式（`$YYStartMenuOpt`，`/NS` 仍可静默禁用）与 Windows 安全中心排除项（`$YYDefenderOpt`，仅勾选时才跑 `defender.ps1`；per-user 下由脚本自行请求一次 UAC）。静默安装固定为“建快捷方式、跳过排除项”。
 - 安装器界面保持极简：**不要自定义欢迎页**（`MUI_PAGE_WELCOME` 置空）。交互式安装先弹 MUI 自带语言选择（`displayLanguageSelector: true` + `MUI_LANGDLL_ALWAYSSHOW`，标题/说明中英双语），再进安装范围页；静默/被动/更新安装跳过语言选择。自定义页面的 `LangString` 只写了中/英两种，新增语言需同步补齐。
 
