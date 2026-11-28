@@ -12,7 +12,6 @@ const { state, hasRunningProcesses } = store;
 
 const form = ref<api.Settings | null>(null);
 const appVersion = ref("");
-const appRelease = ref<api.AppReleaseCheck | null>(null);
 const checkingAppUpdate = ref(false);
 const appUpdateIssue = ref<"check" | "open">();
 const canConfigureLogin = !api.isTauriApp() || navigator.userAgent.includes("Windows");
@@ -75,19 +74,19 @@ function save() {
 const appUpdateMessage = computed(() => {
   if (appUpdateIssue.value === "check") return t("settings.appUpdateFailed");
   if (appUpdateIssue.value === "open") return t("settings.appReleasePageFailed");
-  if (!appRelease.value) return "";
-  if (!appRelease.value.latestVersion) return t("settings.noAppRelease");
-  if (!appRelease.value.updateAvailable) return t("settings.noAppUpdate");
-  return t("settings.appUpdateAvailable").replace("{version}", appRelease.value.latestVersion);
+  const release = state.appRelease;
+  if (checkingAppUpdate.value || !release) return "";
+  if (!release.latestVersion) return t("settings.noAppRelease");
+  if (!release.updateAvailable) return t("settings.noAppUpdate");
+  return t("settings.appUpdateAvailable").replace("{version}", release.latestVersion);
 });
 
 async function checkAppUpdate() {
   if (checkingAppUpdate.value) return;
   checkingAppUpdate.value = true;
-  appRelease.value = null;
   appUpdateIssue.value = undefined;
   try {
-    appRelease.value = await api.checkAppUpdate();
+    await store.checkAppUpdate();
   } catch {
     appUpdateIssue.value = "check";
   } finally {
@@ -256,7 +255,7 @@ async function openAppReleases() {
       <div class="settings-row app-update-row">
         <span class="settings-row-desc" role="status">{{ appUpdateMessage }}</span>
         <div class="about-actions">
-          <n-button v-if="appRelease?.latestVersion" size="small" @click="openAppReleases">
+          <n-button v-if="state.appRelease?.latestVersion" size="small" @click="openAppReleases">
             {{ t("settings.viewAppReleases") }}
           </n-button>
           <n-button size="small" :loading="checkingAppUpdate" @click="checkAppUpdate">

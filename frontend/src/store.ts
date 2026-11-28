@@ -37,6 +37,8 @@ let stateEventVersion = 0;
 let navigationRequest = 0;
 let themeRequest = 0;
 let pendingSettingsWrite = Promise.resolve();
+let pendingAppUpdateCheck: Promise<api.AppReleaseCheck> | undefined;
+let checkedAppUpdateOnLaunch = false;
 
 function readCachedTheme(): "dark" | "light" {
   try {
@@ -80,6 +82,8 @@ const state = reactive({
   proxyProfileId: "",
   busy: false,
   download: null as api.DownloadProgress | null,
+  appRelease: null as api.AppReleaseCheck | null,
+  appUpdateVersion: "",
   legalAccepted,
   legalOpen: !legalAccepted,
   legalConsent: !legalAccepted,
@@ -441,6 +445,43 @@ async function checkForUpdate() {
   });
 }
 
+function checkAppUpdate(): Promise<api.AppReleaseCheck> {
+  if (!pendingAppUpdateCheck) {
+    pendingAppUpdateCheck = api.checkAppUpdate()
+      .then((release) => {
+        state.appRelease = release;
+        return release;
+      })
+      .finally(() => {
+        pendingAppUpdateCheck = undefined;
+      });
+  }
+  return pendingAppUpdateCheck;
+}
+
+async function checkAppUpdateOnLaunch() {
+  if (!api.isTauriApp() || checkedAppUpdateOnLaunch) return;
+  checkedAppUpdateOnLaunch = true;
+  try {
+    const release = await checkAppUpdate();
+    if (release.updateAvailable && release.latestVersion) {
+      state.appUpdateVersion = release.latestVersion;
+    }
+  } catch {
+    // The native command records the error in Logs.
+  }
+}
+
+async function openAppUpdateReleases() {
+  try {
+    await api.openAppReleases();
+    return true;
+  } catch {
+    message.error(t("settings.appReleasePageFailed"));
+    return false;
+  }
+}
+
 async function installUpdate() {
   // The download runs in the background; progress arrives via onUpdateProgress.
   await act(async () => {
@@ -520,6 +561,9 @@ export function useStore() {
     setTheme,
     updateSettings,
     checkForUpdate,
+    checkAppUpdate,
+    checkAppUpdateOnLaunch,
+    openAppUpdateReleases,
     installUpdate,
     copyAccessAddress,
     openConfigFile,

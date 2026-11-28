@@ -64,7 +64,7 @@ const zh: Record<LegalTab, LegalDocument> = {
         heading: "网络请求",
         bullets: [
           "下载或更新 frpc：从 GitHub Releases 或 ghproxy 等镜像下载官方 frpc 压缩包，并校验 SHA256。",
-          "检查 frpc 版本：请求 GitHub API 获取最新版本号。",
+          "应用和 frpc 的版本检查通过 GitHub API 完成。应用会在启动后检查自身更新。",
           "连接 FRP：frpc 只连接你在配置中填写的 frps 服务器；隧道流量不经过开发者服务器，开发者无法读取其内容。",
           "上述请求会像普通网络访问一样携带 IP 地址、User-Agent 等常规信息，GitHub、镜像服务和你的 FRP 服务提供者可能按其隐私政策记录这些信息。",
         ],
@@ -232,7 +232,7 @@ const en: Record<LegalTab, LegalDocument> = {
         heading: "Network requests",
         bullets: [
           "Downloading or updating frpc: the official frpc archive is downloaded from GitHub Releases or a mirror such as ghproxy and verified with SHA256.",
-          "Checking frpc versions: requests the GitHub API for the latest release.",
+          "The app uses the GitHub API to check YuanYuanFRP and frpc versions. It checks for app updates on launch.",
           "Connecting to FRP: frpc connects only to the frps server you configure. Tunnel traffic does not pass through the developer's servers, and the developer cannot read it.",
           "Like any network request, these carry standard information such as IP address and User-Agent. GitHub, mirror operators, and your FRP provider may log it under their own policies.",
         ],

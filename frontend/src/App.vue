@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
-import { NButton, NConfigProvider, NMessageProvider, darkTheme, type GlobalThemeOverrides } from "naive-ui";
+import { computed, onMounted, watch } from "vue";
+import { NButton, NConfigProvider, NMessageProvider, NModal, darkTheme, type GlobalThemeOverrides } from "naive-ui";
 import { FileCode } from "lucide-vue-next";
 import TitleBar from "./components/TitleBar.vue";
 import Sidebar from "./components/Sidebar.vue";
@@ -25,6 +25,12 @@ onMounted(() => {
   store.init();
 });
 
+watch(() => state.loaded && state.legalAccepted, (ready) => {
+  if (ready) void store.checkAppUpdateOnLaunch();
+});
+
+const showAppUpdate = computed(() => Boolean(state.appUpdateVersion)
+  && !state.legalOpen && !state.profileModalOpen && !state.proxyModalOpen);
 const isDark = computed(() => state.resolvedTheme === "dark");
 
 const themeOverrides = computed<GlobalThemeOverrides>(() => ({
@@ -113,6 +119,22 @@ const showPageTitle = computed(() => state.loaded && (state.view !== "profile" |
         @close="store.closeLegal"
         @agree="store.acceptLegal"
         @decline="store.declineLegal"
+      />
+      <n-modal
+        :show="showAppUpdate"
+        preset="dialog"
+        class="app-update-dialog"
+        :show-icon="false"
+        :closable="false"
+        :mask-closable="false"
+        aria-modal="true"
+        :aria-label="t('appUpdate.title')"
+        :title="t('appUpdate.title')"
+        :content="t('settings.appUpdateAvailable').replace('{version}', state.appUpdateVersion)"
+        :positive-text="t('settings.viewAppReleases')"
+        :negative-text="t('appUpdate.later')"
+        @positive-click="store.openAppUpdateReleases"
+        @update:show="(show) => { if (!show) state.appUpdateVersion = '' }"
       />
     </n-message-provider>
   </n-config-provider>
