@@ -11,6 +11,8 @@ use tokio::io::AsyncWriteExt;
 use crate::types::{DownloadProgress, RuntimeInfo, FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB};
 
 const REPO_API: &str = "https://api.github.com/repos/fatedier/frp/releases/latest";
+const APP_RELEASE_API: &str = "https://api.github.com/repos/paeardog/YuanYuanFRP/releases/latest";
+pub const APP_RELEASES_PAGE: &str = "https://github.com/paeardog/YuanYuanFRP/releases";
 const RELEASE_DOWNLOADS: &str = "https://github.com/fatedier/frp/releases/download";
 const CHECKSUM_FILE: &str = "frp_sha256_checksums.txt";
 const GHPROXY_PREFIXES: [&str; 2] = ["https://gh-proxy.com/", "https://ghproxy.net/"];
@@ -35,6 +37,51 @@ struct Asset {
 struct Release {
     tag_name: String,
     assets: Vec<Asset>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppReleaseCheck {
+    latest_version: Option<String>,
+    update_available: bool,
+}
+
+pub async fn check_app_release(current_version: &str) -> Result<AppReleaseCheck, String> {
+    let response = http_client()?
+        .get(APP_RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(METADATA_TIMEOUT)
+        .send()
+        .await
+        .map_err(request_error)?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        // GitHub returns 404 when the public repository has no stable release.
+        return app_release_check(current_version, None);
+    }
+    let release: Release = response
+        .error_for_status()
+        .map_err(request_error)?
+        .json()
+        .await
+        .map_err(request_error)?;
+    app_release_check(current_version, Some(release.version()))
+}
+
+fn app_release_check(
+    current_version: &str,
+    latest_version: Option<&str>,
+) -> Result<AppReleaseCheck, String> {
+    let update_available = if let Some(latest) = latest_version {
+        let latest = version_parts(latest).ok_or("GitHub 发行标签没有有效的版本号")?;
+        let current = version_parts(current_version).ok_or("当前应用版本号无效")?;
+        latest > current
+    } else {
+        false
+    };
+    Ok(AppReleaseCheck {
+        latest_version: latest_version.map(str::to_owned),
+        update_available,
+    })
 }
 
 struct StagingDirectory(PathBuf);
@@ -548,6 +595,24 @@ fn version_parts(input: &str) -> Option<[u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compares_app_releases_and_distinguishes_an_empty_release_list() {
+        let absent = app_release_check("0.1.0", None).unwrap();
+        assert!(absent.latest_version.is_none());
+        assert!(!absent.update_available);
+
+        for (tag, expected) in [("v0.1.0", false), ("v0.0.9", false), ("v0.10.0", true)] {
+            let release = Release {
+                tag_name: tag.into(),
+                assets: Vec::new(),
+            };
+            let listed = app_release_check("0.1.0", Some(release.version())).unwrap();
+            assert_eq!(listed.latest_version.as_deref(), Some(release.version()));
+            assert_eq!(listed.update_available, expected);
+        }
+        assert!(app_release_check("0.1.0", Some("invalid")).is_err());
+    }
 
     const DIGEST: &str = "daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804";
 

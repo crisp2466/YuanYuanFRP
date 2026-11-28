@@ -157,6 +157,8 @@ pub fn run() {
             commands::validate_profile,
             commands::update_settings,
             commands::check_for_update,
+            commands::check_app_update,
+            commands::open_app_releases,
             commands::install_update,
             commands::hide_window,
             commands::show_window,

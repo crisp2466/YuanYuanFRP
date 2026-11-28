@@ -12,6 +12,9 @@ const { state } = store;
 
 const form = ref<api.Settings | null>(null);
 const appVersion = ref("");
+const appRelease = ref<api.AppReleaseCheck | null>(null);
+const checkingAppUpdate = ref(false);
+const appUpdateIssue = ref<"check" | "open">();
 const canConfigureLogin = !api.isTauriApp() || navigator.userAgent.includes("Windows");
 
 onMounted(async () => {
@@ -67,6 +70,38 @@ const downloadStageLabel = computed(() => {
 
 function save() {
   if (form.value) store.updateSettings(form.value);
+}
+
+const appUpdateMessage = computed(() => {
+  if (appUpdateIssue.value === "check") return t("settings.appUpdateFailed");
+  if (appUpdateIssue.value === "open") return t("settings.appReleasePageFailed");
+  if (!appRelease.value) return "";
+  if (!appRelease.value.latestVersion) return t("settings.noAppRelease");
+  if (!appRelease.value.updateAvailable) return t("settings.noAppUpdate");
+  return t("settings.appUpdateAvailable").replace("{version}", appRelease.value.latestVersion);
+});
+
+async function checkAppUpdate() {
+  if (checkingAppUpdate.value) return;
+  checkingAppUpdate.value = true;
+  appRelease.value = null;
+  appUpdateIssue.value = undefined;
+  try {
+    appRelease.value = await api.checkAppUpdate();
+  } catch {
+    appUpdateIssue.value = "check";
+  } finally {
+    checkingAppUpdate.value = false;
+  }
+}
+
+async function openAppReleases() {
+  appUpdateIssue.value = undefined;
+  try {
+    await api.openAppReleases();
+  } catch {
+    appUpdateIssue.value = "open";
+  }
 }
 </script>
 
@@ -218,7 +253,25 @@ function save() {
           </n-button>
         </div>
       </div>
+      <div class="settings-row app-update-row">
+        <span class="settings-row-desc" role="status">{{ appUpdateMessage }}</span>
+        <div class="about-actions">
+          <n-button v-if="appRelease?.latestVersion" size="small" @click="openAppReleases">
+            {{ t("settings.viewAppReleases") }}
+          </n-button>
+          <n-button size="small" :loading="checkingAppUpdate" @click="checkAppUpdate">
+            {{ t("settings.checkAppUpdate") }}
+          </n-button>
+        </div>
+      </div>
     </n-card>
 
   </div>
 </template>
+
+<style scoped>
+.app-update-row {
+  margin-top: 12px;
+  gap: 12px;
+}
+</style>
