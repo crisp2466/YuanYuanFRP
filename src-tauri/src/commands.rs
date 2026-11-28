@@ -128,6 +128,36 @@ pub async fn check_for_update(
 }
 
 #[tauri::command]
+pub async fn check_app_update(
+    state: State<'_, Arc<App>>,
+    app: AppHandle,
+) -> Result<crate::update::AppReleaseCheck, String> {
+    crate::update::check_app_release(&app.package_info().version.to_string())
+        .await
+        .inspect_err(|err| {
+            state
+                .logs
+                .add_with_level("warning", &format!("检查应用更新失败：{err}"));
+        })
+}
+
+#[tauri::command]
+pub async fn open_app_releases() -> Result<(), String> {
+    let program = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(crate::update::APP_RELEASES_PAGE)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("无法打开 GitHub 发布页：{err}"))
+}
+
+#[tauri::command]
 pub async fn install_update(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
     state.inner().install(&app).await
 }

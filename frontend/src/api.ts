@@ -196,6 +196,21 @@ export async function checkForUpdate(): Promise<RuntimeInfo> {
   return { ...mockStateValue.runtime };
 }
 
+export interface AppReleaseCheck {
+  latestVersion: string | null;
+  updateAvailable: boolean;
+}
+
+export async function checkAppUpdate(): Promise<AppReleaseCheck> {
+  if (isTauri) return invoke<AppReleaseCheck>("check_app_update");
+  return { latestVersion: null, updateAvailable: false };
+}
+
+export async function openAppReleases(): Promise<void> {
+  if (isTauri) return invoke<void>("open_app_releases");
+  window.open("https://github.com/paeardog/YuanYuanFRP/releases", "_blank", "noopener,noreferrer");
+}
+
 export async function installUpdate(): Promise<void> {
   if (isTauri) return invoke<void>("install_update");
   if (mockStateValue.running) throw new Error("请先停止 frpc 再更新");
