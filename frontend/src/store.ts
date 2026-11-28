@@ -29,11 +29,12 @@ async function act(fn: () => Promise<void>, refreshAfter = true) {
   }
 }
 
-export type View = "dashboard" | "tunnels" | "processes" | "logs" | "settings";
+type View = "profile" | "processes" | "logs" | "settings";
 
 const maxLogs = 1000;
 let lastClearedLogId = 0;
 let stateEventVersion = 0;
+let navigationRequest = 0;
 let themeRequest = 0;
 let pendingSettingsWrite = Promise.resolve();
 
@@ -68,7 +69,8 @@ const state = reactive({
   logsPaused: false,
   logsClearing: false,
   pendingLogs: [] as api.LogEntry[],
-  view: "dashboard" as View,
+  view: "profile" as View,
+  logsProfileId: "",
   profileModalOpen: false,
   editingProfile: null as api.Profile | null,
   profileIsNew: false,
@@ -100,11 +102,8 @@ const { message } = createDiscreteApi(["message"], {
   })),
 });
 
-const activeProfile = computed(() => {
-  const s = state.appState;
-  if (!s) return null;
-  return s.profiles.find((p) => p.id === s.activeProfileId) ?? null;
-});
+const profiles = computed(() => state.appState?.profiles ?? []);
+const activeProfile = computed(() => profiles.value.find((p) => p.id === state.appState?.activeProfileId) ?? null);
 const processes = computed(() => state.appState?.processes ?? []);
 const hasRunningProcesses = computed(() => processes.value.some(process => process.running));
 
@@ -181,6 +180,7 @@ function appendLogs(batch: api.LogEntry[]) {
 
 function applyAppState(next: api.AppState) {
   state.appState = next;
+  if (!next.profiles.length) state.view = "profile";
   setLanguage(next.settings.language);
   applyTheme();
 }
@@ -221,9 +221,14 @@ async function init() {
   });
 }
 
-function setView(view: View) {
+function setView(view: View, logsProfileId = "") {
+  if (view !== "profile" && !profiles.value.length) return;
+  navigationRequest++;
   state.view = view;
-  if (view === "logs") void loadLogs();
+  if (view === "logs") {
+    state.logsProfileId = logsProfileId;
+    void loadLogs();
+  }
 }
 
 function openLegal(tab: LegalTab = "privacy") {
@@ -279,9 +284,15 @@ function openProfileEdit(id: string) {
 }
 
 async function saveProfile(profile: api.Profile) {
+  const isNew = state.profileIsNew;
+  const request = navigationRequest;
   await act(async () => {
-    await api.saveProfile(profile);
+    const saved = await api.saveProfile(profile);
     state.profileModalOpen = false;
+    if (isNew) {
+      await api.activateProfile(saved.id);
+      if (request === navigationRequest) setView("profile");
+    }
   });
 }
 
@@ -298,9 +309,14 @@ async function duplicateProfile(id: string) {
 }
 
 async function activateProfile(id: string) {
-  if (state.appState?.activeProfileId === id) return;
+  if (state.appState?.activeProfileId === id) {
+    if (id) setView("profile");
+    return;
+  }
+  const request = navigationRequest;
   await act(async () => {
     await api.activateProfile(id);
+    if (id && request === navigationRequest) setView("profile");
   });
 }
 
@@ -431,11 +447,10 @@ async function installUpdate() {
   });
 }
 
-/** Opens (or reveals) the frpc TOML generated for the active profile. */
-async function openConfigFile(reveal = false) {
+/** Opens (or reveals) the frpc TOML generated for the profile. */
+async function openConfigFile(profileId: string, reveal = false) {
   try {
-    if (!activeProfile.value) return;
-    await api.openConfigFile(activeProfile.value.id, reveal);
+    await api.openConfigFile(profileId, reveal);
   } catch (err) {
     fail(err);
   }
@@ -472,6 +487,7 @@ async function copyAccessAddress(address: string) {
 export function useStore() {
   return {
     state,
+    profiles,
     activeProfile,
     processes,
     hasRunningProcesses,
