@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
-import { NConfigProvider, NMessageProvider, darkTheme, type GlobalThemeOverrides } from "naive-ui";
+import { NButton, NConfigProvider, NMessageProvider, darkTheme, type GlobalThemeOverrides } from "naive-ui";
+import { FileCode } from "lucide-vue-next";
 import TitleBar from "./components/TitleBar.vue";
 import Sidebar from "./components/Sidebar.vue";
 import Dashboard from "./components/Dashboard.vue";
@@ -54,8 +55,7 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => ({
 }));
 
 const pageTitle = computed(() => t(state.view === "profile" ? "dashboard.title" : `nav.${state.view}`));
-const showPageTitle = computed(() => state.loaded && profiles.value.length > 0
-  && (state.view !== "profile" || activeProfile.value !== null));
+const showPageTitle = computed(() => state.loaded && (state.view !== "profile" || activeProfile.value !== null));
 </script>
 
 <template>
@@ -67,10 +67,19 @@ const showPageTitle = computed(() => state.loaded && profiles.value.length > 0
           <Sidebar />
           <main class="main" :aria-busy="!state.loaded">
             <h1 v-if="showPageTitle" class="page-title">{{ pageTitle }}</h1>
-            <div v-if="state.loaded" :key="pageKey" class="content">
-              <p v-if="!profiles.length" class="workspace-empty" role="status">{{ t("profiles.empty") }}</p>
-              <template v-else-if="state.view === 'profile'">
+            <div v-if="state.loaded" :key="pageKey" class="content" :class="{ 'content-centered': !showPageTitle }">
+              <template v-if="state.view === 'profile'">
                 <Dashboard v-if="activeProfile" :profile="activeProfile" />
+                <div v-else-if="!profiles.length" class="workspace-empty">
+                  <section class="profile-empty-card" aria-labelledby="profile-empty-title">
+                    <FileCode :size="30" :stroke-width="1.8" aria-hidden="true" />
+                    <h1 id="profile-empty-title">{{ t("profiles.emptyTitle") }}</h1>
+                    <p>{{ t("profiles.emptyDescription") }}</p>
+                    <n-button type="primary" :disabled="state.busy" @click="store.openProfileNew()">
+                      {{ t("profiles.add") }}
+                    </n-button>
+                  </section>
+                </div>
                 <p v-else class="workspace-empty" role="status">{{ t("dashboard.selectProfile") }}</p>
               </template>
               <ProcessesView v-else-if="state.view === 'processes'" />

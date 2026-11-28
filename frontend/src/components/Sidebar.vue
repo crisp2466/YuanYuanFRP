@@ -204,6 +204,15 @@ async function deleteProfile(id: string) {
           </n-popover>
         </li>
       </ul>
+      <button
+        v-else-if="state.loaded"
+        type="button"
+        class="profile-list-empty"
+        :aria-current="state.view === 'profile' ? 'page' : undefined"
+        @click="store.setView('profile')"
+      >
+        {{ t("profiles.empty") }}
+      </button>
     </section>
     <div class="sidebar-nav">
       <button
@@ -212,7 +221,7 @@ async function deleteProfile(id: string) {
         type="button"
         class="nav-item"
         :aria-current="state.view === page.view ? 'page' : undefined"
-        :disabled="!profiles.length"
+        :disabled="!state.loaded"
         @click="store.setView(page.view)"
       >
         <component :is="page.icon" :size="16" :stroke-width="1.8" aria-hidden="true" />
