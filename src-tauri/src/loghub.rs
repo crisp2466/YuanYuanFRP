@@ -3,12 +3,34 @@
 use std::collections::VecDeque;
 use std::iter::Peekable;
 use std::str::Chars;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::store::now_rfc3339;
-use crate::types::LogEntry;
+use crate::types::{LogEntry, Profile};
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+
+/// Origin of a log line, so the UI can filter by profile and by tunnel.
+#[derive(Clone, Default)]
+pub struct LogSource {
+    pub profile_id: Arc<str>,
+    pub profile_name: Arc<str>,
+    tunnels: Arc<[String]>,
+}
+
+impl LogSource {
+    pub fn for_profile(profile: &Profile) -> Self {
+        Self {
+            profile_id: Arc::from(profile.id.as_str()),
+            profile_name: Arc::from(profile.name.as_str()),
+            tunnels: profile
+                .proxies
+                .iter()
+                .map(|proxy| proxy.name.trim().to_string())
+                .collect(),
+        }
+    }
+}
 
 pub struct LogHub {
     cap: usize,
@@ -34,24 +56,23 @@ impl LogHub {
     }
 
     pub fn add_with_level(&self, level: &str, line: &str) {
-        let level = match level {
-            "error" => "error",
-            "warning" | "warn" => "warning",
-            "debug" | "trace" => "debug",
-            _ => "info",
-        };
-        self.append(level, sanitize(line));
+        self.append(normalize_level(level), sanitize(line), "", "");
     }
 
-    pub fn add_frpc_line(&self, line: &str, token: &str, is_stderr: bool, profile: &str) {
-        let mut line = sanitize(line);
+    /// An application message about one profile, prefixed like frpc output.
+    pub fn add_profile_line(&self, level: &str, line: &str, source: &LogSource) {
+        let message = prefixed(sanitize(line), &source.profile_name);
+        self.append(normalize_level(level), message, &source.profile_id, "");
+    }
+
+    pub fn add_frpc_line(&self, line: &str, token: &str, is_stderr: bool, source: &LogSource) {
+        let line = sanitize(line);
         if line.trim().is_empty() {
             return;
         }
         let level = frpc_level(&line, is_stderr);
-        if !profile.is_empty() {
-            line = format!("[{}] {line}", sanitize(profile));
-        }
+        let tunnel = match_tunnel(&line, &source.tunnels);
+        let mut line = prefixed(line, &source.profile_name);
         if !token.is_empty() {
             // Match the token in the same display form as the incoming line.
             let display_token = sanitize(token);
@@ -59,10 +80,10 @@ impl LogHub {
                 line = line.replace(&display_token, "[REDACTED]");
             }
         }
-        self.append(level, line);
+        self.append(level, line, &source.profile_id, tunnel);
     }
 
-    fn append(&self, level: &str, mut message: String) {
+    fn append(&self, level: &str, mut message: String, profile_id: &str, tunnel: &str) {
         if message.trim().is_empty() {
             return;
         }
@@ -83,6 +104,8 @@ impl LogHub {
                 time: now_rfc3339(),
                 level: level.to_string(),
                 message,
+                profile_id: profile_id.to_string(),
+                tunnel: tunnel.to_string(),
             });
             if inner.entries.len() > self.cap {
                 inner.entries.pop_front();
@@ -190,6 +213,35 @@ fn skip_control_string(chars: &mut Peekable<Chars<'_>>) {
     }
 }
 
+fn normalize_level(level: &str) -> &'static str {
+    match level {
+        "error" => "error",
+        "warning" | "warn" => "warning",
+        "debug" | "trace" => "debug",
+        _ => "info",
+    }
+}
+
+fn prefixed(line: String, profile_name: &str) -> String {
+    let name = sanitize(profile_name);
+    if name.is_empty() {
+        line
+    } else {
+        format!("[{name}] {line}")
+    }
+}
+
+/// frpc brackets the configured tunnel name on tunnel-scoped output.
+fn match_tunnel<'a>(line: &str, tunnels: &'a [String]) -> &'a str {
+    for tunnel in tunnels {
+        let name = tunnel.trim();
+        if !name.is_empty() && line.contains(&format!("[{name}]")) {
+            return name;
+        }
+    }
+    ""
+}
+
 fn frpc_level(line: &str, is_stderr: bool) -> &'static str {
     let mut fields = line.split_ascii_whitespace();
     let marker = match (fields.next(), fields.next(), fields.next()) {
@@ -217,6 +269,7 @@ fn frpc_level(line: &str, is_stderr: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::ProxyConfig;
 
     #[test]
     fn delivers_bursts_across_the_retained_history_without_duplicates() {
@@ -259,16 +312,22 @@ mod tests {
     #[test]
     fn reads_the_frpc_header_and_uses_the_stream_as_a_fallback() {
         let logs = LogHub::new(10);
+        let source = LogSource::default();
         logs.add_frpc_line(
             "2026-11-28 12:34:56.789 \u{1b}[32m[I]\u{1b}[m [service.go:11] error warning [E]",
             "",
             true,
-            "",
+            &source,
         );
-        logs.add_frpc_line("2026/11/28 12:34:57 [E] a failure", "", false, "");
-        logs.add_frpc_line("[D] retry", "", false, "");
-        logs.add_frpc_line("frpc could not open the configuration", "", true, "");
-        logs.add_frpc_line("the error counter resets", "", false, "");
+        logs.add_frpc_line("2026/11/28 12:34:57 [E] a failure", "", false, &source);
+        logs.add_frpc_line("[D] retry", "", false, &source);
+        logs.add_frpc_line(
+            "frpc could not open the configuration",
+            "",
+            true,
+            &source,
+        );
+        logs.add_frpc_line("the error counter resets", "", false, &source);
         logs.add_with_level("error", "installation failed");
 
         let batch = logs.take_batch();
@@ -280,8 +339,61 @@ mod tests {
     }
 
     #[test]
+    fn attributes_lines_to_the_profile_and_the_named_tunnel() {
+        let logs = LogHub::new(10);
+        let source = LogSource::for_profile(&Profile {
+            id: "profile_1".into(),
+            name: "Office".into(),
+            proxies: vec![
+                ProxyConfig {
+                    name: " rdp ".into(),
+                    ..ProxyConfig::default()
+                },
+                ProxyConfig {
+                    name: "web".into(),
+                    ..ProxyConfig::default()
+                },
+            ],
+            ..Profile::default()
+        });
+        logs.add_frpc_line(
+            "2026-11-28 12:34:56.789 [I] [proxy.go:171] [rdp] start proxy success",
+            "",
+            false,
+            &source,
+        );
+        logs.add_frpc_line(
+            "2026-11-28 12:34:57.001 [I] [client/service.go:295] try to connect to server",
+            "",
+            false,
+            &source,
+        );
+        logs.add_profile_line("info", "frpc 进程已启动", &source);
+        logs.add_with_level("info", "frpc 安装完成");
+
+        let history = logs.history();
+        assert_eq!(history[0].profile_id, "profile_1");
+        assert_eq!(history[0].tunnel, "rdp");
+        assert_eq!(
+            history[0].message,
+            "[Office] 2026-11-28 12:34:56.789 [I] [proxy.go:171] [rdp] start proxy success"
+        );
+        assert_eq!(history[1].profile_id, "profile_1");
+        assert_eq!(history[1].tunnel, "");
+        assert_eq!(history[2].profile_id, "profile_1");
+        assert_eq!(history[2].message, "[Office] frpc 进程已启动");
+        assert_eq!(history[3].profile_id, "");
+        assert_eq!(history[3].tunnel, "");
+    }
+
+    #[test]
     fn strips_terminal_controls_and_redacts_tokens_before_storage() {
         let logs = LogHub::new(10);
+        let source = LogSource::for_profile(&Profile {
+            id: "profile_1".into(),
+            name: "Office".into(),
+            ..Profile::default()
+        });
         logs.add_frpc_line(
             concat!(
                 "\u{1b}]8;;https://example.org/private\u{7}link\u{1b}]8;;\u{1b}\\ ",
@@ -289,7 +401,7 @@ mod tests {
             ),
             "test token",
             false,
-            "Office",
+            &source,
         );
         logs.add_with_level("info", "\u{1b}[0m\t\r\n");
         let history = logs.history();

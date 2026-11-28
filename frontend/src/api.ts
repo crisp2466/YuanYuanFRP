@@ -76,6 +76,8 @@ export interface LogEntry {
   time: string;
   level: string;
   message: string;
+  profileId: string;
+  tunnel: string;
 }
 
 export interface ValidationIssue {
@@ -170,7 +172,7 @@ export async function start(profileId?: string): Promise<void> {
     startedAt: new Date().toISOString(),
     pid: ++mockNextProcessId,
   });
-  addMockLog(`[${profile.name}] frpc 已启动（预览模式）`);
+  addMockLog(`[${profile.name}] frpc 已启动（预览模式）`, profile.id);
 }
 
 export async function stop(profileId?: string): Promise<void> {
@@ -178,7 +180,7 @@ export async function stop(profileId?: string): Promise<void> {
   const id = profileId ?? mockStateValue.activeProfileId;
   if (mockStateValue.processes.some((process) => process.profileId === id)) {
     const profile = mockStateValue.profiles.find((item) => item.id === id);
-    addMockLog(`[${profile?.name ?? id}] frpc 已停止（预览模式）`);
+    addMockLog(`[${profile?.name ?? id}] frpc 已停止（预览模式）`, id);
   }
   mockStateValue.processes = mockStateValue.processes.filter((process) => process.profileId !== id);
 }
@@ -470,13 +472,13 @@ function validateMockProfile(profile: Profile): ValidationIssue[] {
 }
 
 const mockLogEntries: LogEntry[] = [
-  { id: 1, time: new Date().toISOString(), level: "info", message: "已进入浏览器预览模式" },
+  { id: 1, time: new Date().toISOString(), level: "info", message: "已进入浏览器预览模式", profileId: "", tunnel: "" },
 ];
 const mockLogSubscribers = new Set<(batch: LogEntry[]) => void>();
 let mockNextLogId = 1;
 
-function addMockLog(message: string) {
-  const entry: LogEntry = { id: ++mockNextLogId, time: new Date().toISOString(), level: "info", message };
+function addMockLog(message: string, profileId = "", tunnel = "") {
+  const entry: LogEntry = { id: ++mockNextLogId, time: new Date().toISOString(), level: "info", message, profileId, tunnel };
   mockLogEntries.push(entry);
   if (mockLogEntries.length > 1000) mockLogEntries.shift();
   for (const cb of mockLogSubscribers) cb([entry]);

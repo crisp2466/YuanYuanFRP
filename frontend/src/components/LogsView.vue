@@ -10,6 +10,7 @@ const { state } = store;
 
 const search = ref("");
 const level = ref("all");
+const source = ref("all");
 const follow = ref(true);
 const list = ref<InstanceType<typeof NVirtualList> | null>(null);
 
@@ -20,10 +21,41 @@ const timestampFormatter = computed(() => new Intl.DateTimeFormat(getLanguage(),
   hourCycle: "h23",
 }));
 
+const sourceGroups = computed(() => (state.appState?.profiles ?? []).map((profile) => ({
+  key: `p:${profile.id}`,
+  name: profile.name,
+  tunnels: profile.proxies
+    .filter((proxy) => proxy.name.trim())
+    .map((proxy) => ({ key: `t:${profile.id}:${proxy.id}`, name: proxy.name.trim() })),
+})));
+
+const sourceKeys = computed(() => new Set([
+  "all",
+  ...sourceGroups.value.flatMap((group) => [group.key, ...group.tunnels.map((tunnel) => tunnel.key)]),
+]));
+
+watch(sourceKeys, (keys) => {
+  if (!keys.has(source.value)) source.value = "all";
+});
+
+const sourceFilter = computed(() => {
+  if (source.value === "all") return null;
+  const [kind, profileId, tunnelId] = source.value.split(":");
+  const tunnel = kind === "t"
+    ? state.appState?.profiles
+      .find((profile) => profile.id === profileId)?.proxies
+      .find((proxy) => proxy.id === tunnelId)?.name.trim() ?? ""
+    : "";
+  return { profileId, tunnel };
+});
+
 const filteredLogs = computed(() => {
   const keyword = search.value.trim().toLowerCase();
+  const origin = sourceFilter.value;
   return state.logs
     .filter((log) => level.value === "all" || log.level === level.value)
+    .filter((log) => !origin
+      || (log.profileId === origin.profileId && (!origin.tunnel || log.tunnel === origin.tunnel)))
     .map((log) => {
       const date = Date.parse(log.time);
       const localTime = Number.isFinite(date) ? timestampFormatter.value.format(date) : log.time;
@@ -56,6 +88,13 @@ function toggleFollow() {
         <n-input v-model:value="search" :placeholder="t('logs.search')" :input-props="{ 'aria-label': t('logs.search') }" clearable size="small" />
         <select v-model="level" class="field-select" :aria-label="t('logs.level')">
           <option v-for="value in levels" :key="value" :value="value">{{ t(`logs.level.${value}`) }}</option>
+        </select>
+        <select v-model="source" class="field-select source-select" :aria-label="t('logs.source')">
+          <option value="all">{{ t("logs.source.all") }}</option>
+          <optgroup v-for="group in sourceGroups" :key="group.key" :label="group.name">
+            <option :value="group.key">{{ t("logs.source.profileAll") }}</option>
+            <option v-for="tunnel in group.tunnels" :key="tunnel.key" :value="tunnel.key">{{ tunnel.name }}</option>
+          </optgroup>
         </select>
       </div>
       <div class="log-actions">
@@ -118,7 +157,7 @@ function toggleFollow() {
 }
 .log-filters {
   flex: 1 1 250px;
-  max-width: 390px;
+  max-width: 520px;
 }
 .log-results {
   min-height: 0;

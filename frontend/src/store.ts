@@ -39,10 +39,12 @@ let pendingSettingsWrite = Promise.resolve();
 
 function readCachedTheme(): "dark" | "light" {
   try {
-    return localStorage.getItem("yy-theme") === "light" ? "light" : "dark";
+    const cached = localStorage.getItem("yy-theme");
+    if (cached === "light" || cached === "dark") return cached;
   } catch {
-    return "dark";
+    // 隐私模式下 localStorage 可能不可用，按系统主题走
   }
+  return systemIsDark() ? "dark" : "light";
 }
 
 function readLegalAccepted(): boolean {

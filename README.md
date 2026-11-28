@@ -1,5 +1,7 @@
 # YuanYuanFRP
 
+中文名：**源源FRP**
+
 一个界面美观、资源占用低的 [FRP](https://github.com/fatedier/frp) 桌面客户端。
 
 基于 **Tauri 2 (Rust) + Vue 3 + TypeScript** 开发。应用调用**外部官方 `frpc` 进程**，并提供安装和更新工具。
@@ -15,10 +17,25 @@
 - 🚀 **开机自启** —— Windows 写注册表 `Run`
 - 📜 **实时日志** —— 支持搜索、级别筛选、暂停和清空，保留最近 1000 条并遮盖当前配置的令牌
 - 🧩 **图形化配置 + 实时校验** —— 表单式填写，后端实时校验并生成标准 frpc TOML
-- 🌙 **深色模式** —— 默认深色主题，无边框自绘标题栏
+- 🌙 **主题** —— 默认跟随系统深浅色，可手动切换深色 / 浅色，无边框自绘标题栏
 - 🌐 **多语言** —— 中英双语
 - ⬇️ **frpc 下载进度 + 国内加速源** —— 实时进度条，默认走国内镜像，失败自动回退官方源
 - 🔄 **frpc 安装与更新** —— 可在启动时自动安装缺失或无法运行的 frpc。手动检查和安装更新时使用官方 SHA-256 校验，新文件通过版本自检后才替换现有文件
+
+---
+
+## 💧 Logo 的由来
+
+Logo 就是那个哭哭啼啼的小家伙，没什么深意：
+
+> **eardog.** 2026 年 11 月 28 日 19:28
+> 没有钱钱
+>
+> **eardog.** 2026 年 11 月 28 日 19:28
+> 当然哭哭啼啼
+>
+> **eardog.** 2026 年 11 月 28 日 19:28
+> 我要写进说明文档
 
 ---
 
@@ -62,7 +79,8 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 
 ```bash
 # 图形化：设置 → 应用 → YuanYuanFRP → 卸载
-# 命令行：
+# 命令行（按安装位置二选一）：
+"%PROGRAMFILES%\YuanYuanFRP\yuanyuanfrp.exe" --uninstall --yes
 "%LOCALAPPDATA%\YuanYuanFRP\yuanyuanfrp.exe" --uninstall --yes
 ```
 
@@ -75,7 +93,7 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 | 应用框架 | [Tauri 2](https://tauri.app) |
 | 后端 | Rust（tokio / reqwest / serde） |
 | 前端 | Vue 3 + TypeScript + Vite + naive-ui |
-| 打包 | Tauri NSIS（per-user 安装，无需管理员） |
+| 打包 | Tauri NSIS（安装时可选择仅当前用户或所有用户） |
 
 ---
 
@@ -104,7 +122,8 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 │   │   ├── autostart.rs       # 注册表 Run 项
 │   │   └── uninstall.rs       # --uninstall 命令行卸载
 │   ├── capabilities/          # 权限声明
-│   ├── windows/hooks.nsi      # 安装器自定义钩子（Defender 排除项等）
+│   ├── windows/hooks.nsi      # 安装器钩子（语言选择、Defender 排除项、卸载清理）
+│   ├── windows/installer/     # 安装器位图（header / sidebar）与 defender.ps1
 │   └── tauri.conf.json
 └── README.md
 ```
@@ -119,18 +138,24 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 | `%APPDATA%\cn.yuanyuan.frp\settings.json` | 应用设置 |
 | `%APPDATA%\cn.yuanyuan.frp\active.json` | 当前激活的配置 |
 | `%APPDATA%\cn.yuanyuan.frp\toml\<id>.toml` | 运行时生成的 frpc 配置 |
-| `<安装目录>\bin\frpc.exe` | 托管的 frpc 二进制 |
+| `%APPDATA%\cn.yuanyuan.frp\bin\frpc.exe` | 托管的 frpc 二进制（固定位置，两种安装模式共用） |
 
 ---
 
 ## 📦 安装包说明
 
-安装器为 Tauri NSIS，默认 **per-user 安装**（`%LOCALAPPDATA%\YuanYuanFRP`，无需管理员）：
+安装器为 Tauri NSIS：启动时先选择安装语言（中文 / English），再选择安装模式：
+
+- **仅当前用户**：安装到 `%LOCALAPPDATA%\YuanYuanFRP`，卸载信息写入 HKCU，不需要管理员权限（普通用户账号）。
+- **所有用户**：安装到 `C:\Program Files\YuanYuanFRP`，卸载信息写入 HKLM，需要管理员授权；没有管理员权限的账号无法选择此模式。
+
+管理员账号启动安装器时会先经过一次 UAC（Windows 的 `highest` 执行级别）；普通用户选择「仅当前用户」时不会额外提权。
 
 - ✅ 创建桌面快捷方式
 - ✅ 创建开始菜单项
-- ✅ 卸载时勾选「删除应用程序数据」可清除配置与 frpc 缓存（旧版数据会自动迁移到新目录）
-- ⚠️ Windows 安全中心排除项：安装后自动尝试添加（需要管理员权限；per-user 安装不提权，失败会被静默忽略，不影响使用）
+- ✅ 卸载时勾选「删除应用程序数据」可清除当前用户的配置与 frpc 缓存（旧版数据会自动迁移到新目录）
+- 💡 frpc 统一放在 `%APPDATA%\cn.yuanyuan.frp\bin`，两种安装模式共用，重装/切换模式不用重新下载
+- ⚠️ Windows 安全中心排除项：安装后会尝试把**安装目录**和 `%APPDATA%\cn.yuanyuan.frp\bin` 一起加入。全机安装已提权会直接添加；用户安装会单独请求一次 UAC，取消不影响安装和使用。如果系统使用第三方杀毒软件（Windows Defender 已关闭），排除项会添加失败并被忽略，需要在该杀软里手动加白
 
 ---
 

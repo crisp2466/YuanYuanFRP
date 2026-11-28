@@ -730,6 +730,14 @@ button:disabled {
   flex: 0 0 112px;
 }
 
+.log-filters .source-select {
+  flex: 0 0 150px;
+}
+
+.log-filters .n-input {
+  min-width: 110px;
+}
+
 .logs-body {
   flex: 1;
   min-height: 0;

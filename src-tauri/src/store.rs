@@ -15,7 +15,7 @@ const PROFILES_FILE: &str = "profiles.json";
 const SETTINGS_FILE: &str = "settings.json";
 const ACTIVE_FILE: &str = "active.json";
 const LANGUAGES: &[&str] = &["zh-CN", "en"];
-const THEMES: &[&str] = &["dark", "light", "system"];
+const THEMES: &[&str] = &["system", "dark", "light"];
 const FRPC_SOURCES: &[&str] = &[FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB];
 
 pub struct Store {

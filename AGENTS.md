@@ -16,8 +16,9 @@
 
 ## 1. 硬约束
 
-- 技术栈固定：**Tauri 2（Rust）+ Vue 3 + TypeScript + Vite + naive-ui + NSIS（per-user）**。
-- **不内嵌、不重新编译 frp**。frpc 是独立官方二进制，由 `update.rs` 从 GitHub Releases 下载、SHA256 校验、解压到 `<安装目录>\bin\frpc.exe`（主程序 exe 同目录），并通过 `frpc -v` 自检。
+- 应用名 **YuanYuanFRP**，中文名 **源源FRP**，包标识 `cn.yuanyuan.frp`；Logo 是哭泣的吉祥物（由来见 README「Logo 的由来」）。
+- 技术栈固定：**Tauri 2（Rust）+ Vue 3 + TypeScript + Vite + naive-ui + NSIS（安装时可选 per-user / per-machine）**。
+- **不内嵌、不重新编译 frp**。frpc 是独立官方二进制，由 `update.rs` 从 GitHub Releases 下载、SHA256 校验、解压到 `%APPDATA%\cn.yuanyuan.frp\bin\frpc.exe`（与安装模式无关，旧版放在安装目录的文件会迁移过来），并通过 `frpc -v` 自检。安装时把安装目录与该 bin 目录一并加入 Defender 排除项。
 - 配置目录固定为 **`%APPDATA%\cn.yuanyuan.frp`**。旧目录 `%APPDATA%\YuanYuanFRP` 需在启动时迁移，卸载“删除应用程序数据”需同时清新旧目录。
 - 前后端字段统一 **camelCase**（Rust `serde(rename_all = "camelCase")`）。`localIP` 是特例：显式 `rename = "localIP"` + `alias = "localIp"`。
 - 关闭窗口 = 隐藏到托盘，不是退出；单实例启动要把已有窗口显示出来。
@@ -26,7 +27,9 @@
 - frpc 意外退出后 5 秒自动重连；手动停止（标记 `user_stopped`）不重连。
 - frpc 下载默认 `ghproxy`，失败回退 GitHub；镜像列表在 `update.rs::GHPROXY_PREFIXES`，设置值为 `github` / `ghproxy`。
 - 配置校验允许空隧道列表，先建配置再加隧道；不要恢复“至少一个隧道”的硬校验。
-- Defender 排除项需要管理员权限，per-user 安装不提权，失败静默即可；不要改成强制管理员安装。
+- Defender 排除项需要管理员权限：per-machine 安装已提权时直接添加，per-user 由 `defender.ps1` 额外请求一次 UAC，失败静默即可；不要改成强制管理员安装。安装与卸载都要把 `$INSTDIR` 和 `%APPDATA%\cn.yuanyuan.frp\bin` 两处一起加/删，且两条路径拼成一个 `-TargetPath` 参数用 `|` 分隔（`powershell -File` 重复同名参数会直接报错）。
+- 安装模式固定 `installMode: "both"`：per-machine 装到 `C:\Program Files\YuanYuanFRP`（HKLM），per-user 装到 `%LOCALAPPDATA%\YuanYuanFRP`（HKCU）。`uninstall.rs` 必须能同时找到 HKCU、HKLM 64/32 位视图下的卸载项，并按 `InstallLocation` 校验当前 exe；CreateProcess 遇到 740 时用 ShellExecute `runas` 兜底提权。
+- 安装器界面保持极简：**不要自定义欢迎页**（`MUI_PAGE_WELCOME` 置空）。交互式安装先弹 MUI 自带语言选择（`displayLanguageSelector: true` + `MUI_LANGDLL_ALWAYSSHOW`，标题/说明中英双语），再进安装模式页；静默/被动/更新安装跳过语言选择。
 
 ---
 
@@ -47,7 +50,8 @@
 | 配置校验 / TOML 渲染 | `src-tauri/src/validation.rs` / `toml.rs` |
 | 开机自启 | `src-tauri/src/autostart.rs`（HKCU Run） |
 | 窗口与 NSIS 配置 | `src-tauri/tauri.conf.json` |
-| 安装/卸载钩子 | `src-tauri/windows/hooks.nsi` |
+| 安装/卸载钩子、Defender 排除项脚本 | `src-tauri/windows/hooks.nsi` + `windows/installer/defender.ps1` |
+| 安装器位图 | `src-tauri/windows/installer/`（`header.bmp` 头部，`sidebar-zh.bmp` 侧栏，均按 3× 分辨率绘制） |
 | 图标资源 | `src-tauri/icons/` + `frontend/public/icon.png` |
 | 图标缓存刷新 | `src-tauri/build.rs` 的 `rerun-if-changed=icons` |
 | 界面组件 | `frontend/src/components/`：`TitleBar` / `Sidebar` / `Dashboard` / `Tunnels` / `LogsView` / `SettingsView` / `ProfileModal` / `ProxyModal` |
@@ -65,12 +69,12 @@
 | `%APPDATA%\cn.yuanyuan.frp\settings.json` | 应用设置 |
 | `%APPDATA%\cn.yuanyuan.frp\active.json` | 当前激活的 Profile |
 | `%APPDATA%\cn.yuanyuan.frp\toml\<id>.toml` | 运行时生成的 frpc 配置 |
-| `<安装目录>\bin\frpc.exe` | 托管的 frpc 二进制 |
+| `%APPDATA%\cn.yuanyuan.frp\bin\frpc.exe` | 托管的 frpc 二进制（固定位置，与安装模式无关） |
 
 ### 设置字段
 
 `language`、`theme`、`closeToTray`、`autoStart`、`autoConnect`、`autoUpdate`、`startMinimized`、`frpcSource`、`autoReconnect`。
-默认值：`theme = "dark"`、`frpcSource = "ghproxy"`、`autoUpdate = true`、`autoReconnect = true`。
+默认值：`theme = "system"`、`frpcSource = "ghproxy"`、`autoUpdate = true`、`autoReconnect = true`。
 
 ### 桥接
 
@@ -88,7 +92,7 @@
 | 新增校验规则 | `validation.rs` | 允许空隧道；禁用隧道跳过 |
 | 改 TOML 输出 | `toml.rs` | 字段变化同步 `types.rs` 与前端类型 |
 | 改下载/镜像 | `update.rs` | 保留镜像回退、SHA256、进度事件、`frpc -v` 自检 |
-| 改安装/卸载 | `tauri.conf.json` + `hooks.nsi` + `uninstall.rs` | 清 Defender 排除项与旧配置残留 |
+| 改安装/卸载 | `tauri.conf.json` + `hooks.nsi` + `uninstall.rs` + `installer/defender.ps1` | 清 Defender 排除项（安装目录 + frpc 目录）与旧配置残留；改完必须静默装/卸两种模式各验一遍 |
 | 改主题 | `store.ts` + `styles.css` + `index.html` | `resolvedTheme` 是唯一真源，即时生效且持久化 |
 | 改图标 | `icons/` + `frontend/public/icon.png` | 保留 32×32 原生尺寸；`build.rs` 已声明重构建 |
 | 改表格布局 | 对应 Vue 组件 | 固定列宽 + `minmax(0, fr)` + 文本省略，避免表头错位 |
@@ -108,14 +112,17 @@ cd src-tauri && cargo tauri build
 # YuanYuanFRP-Setup-0.1.0.exe
 ```
 
-验证清单：frpc 下载与自检、隧道启用/禁用、打开配置文件、主题三态切换即时生效、托盘显示/退出、断线 5 秒重连、卸载勾选删除应用数据。
+验证清单：语言选择与安装模式页、两种模式安装位置与注册表、安装/卸载后 frpc 与 Defender 排除项、frpc 下载与自检、隧道启用/禁用、打开配置文件、主题三态切换即时生效、托盘显示/退出、断线 5 秒重连、卸载勾选删除应用数据。
 
 环境坑（不要当成代码 bug）：
 
 - Windows GNU 工具链：`crate-type` 只能 `["rlib"]`，否则 `export ordinal too large`；必须 `+crt-static`；`cargo test` 可能报 `STATUS_ENTRYPOINT_NOT_FOUND`，以实际 exe 为准。
+- 本机 Rust/Node 工具链是便携版，`cargo` 不在 PATH：先 `export CARGO_HOME=<repo>/.tools/rust/.cargo RUSTUP_HOME=<repo>/.tools/rust/.rustup`，再把 `$CARGO_HOME/bin` 加进 PATH（Windows 风格路径 Git Bash 不认，必须用 `/c/...`）。
 - Release 配置故意用 `lto = "thin"`、`opt-level = "s"`；不要改回 full LTO（构建极慢）。
-- NSIS 静默参数 `/S` 在 Git Bash 会被 MSYS 转成路径，必须用 PowerShell 原生调用，否则会得到假阴性。
+- NSIS 静默参数 `/S` 在 Git Bash 会被 MSYS 转成路径，必须用 PowerShell 原生调用，否则会得到假阴性；静默模式的安装模式用 `/AllUsers`、`/CurrentUser`。
 - 图形卸载器在无头环境不弹窗、秒退 0，不要靠 GUI 判断卸载是否生效。
+- `tauri build` 打包阶段报 `os error 5/32`（拒绝访问/文件被占用）通常是上一个安装器或测试 exe 还在运行，先关掉再构建。
+- 系统装了第三方杀软（如 Kaspersky）时 Windows Defender 会关闭，`Add-MpPreference` / `Get-MpPreference` 报 `0x800106ba`，排除项必然失败，属环境问题；脚本按设计静默失败。
 
 ---
 
@@ -129,6 +136,9 @@ cd src-tauri && cargo tauri build
 - 隧道页右上角“打开配置文件”需先刷新 TOML，再打开记事本或在资源管理器中选中。
 - 禁用隧道只跳过渲染与校验，不要从 Profile 中删除。
 - 卸载器“删除配置文件/应用程序数据”必须真正删除 `%APPDATA%\cn.yuanyuan.frp` 与旧版残留。
+- frpc 固定放在 `%APPDATA%\cn.yuanyuan.frp\bin`，不要改回按安装目录存放；旧位置的副本只在启动时迁移，不主动删除（留给卸载器）。
+- 安装器不要重新加自定义欢迎页：之前用位图 + 手工放大窗口的方案在 150% DPI 下文字糊、按钮错位，已整体删除，改用 MUI 自带语言选择。
+- `defender.ps1` 的参数必须保持单参数 `|` 拼接；改成重复 `-TargetPath` 会让 PowerShell `-File` 直接失败，排除项静默不生效。
 
 ---
 

@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{oneshot, Mutex};
 
 use crate::autostart;
-use crate::loghub::LogHub;
+use crate::loghub::{LogHub, LogSource};
 use crate::runner::Runner;
 use crate::store::{validate_settings, Store};
 use crate::types::{
@@ -29,7 +29,7 @@ pub(crate) struct Operations {
 
 struct Connection {
     runner: Runner,
-    name: String,
+    source: LogSource,
     retry_at: Option<Instant>,
     reconnect: bool,
 }
@@ -97,7 +97,7 @@ impl App {
         for warning in store.take_load_warnings() {
             logs.add_with_level("warning", &warning);
         }
-        let updater = Updater::new(app_dir);
+        let updater = Updater::new(app_dir, store.dir());
 
         Self {
             operations: Mutex::new(Operations {
@@ -238,6 +238,15 @@ impl App {
         self.store.lock().await.active_profile_id().to_owned()
     }
 
+    async fn profile_source(&self, id: &str) -> LogSource {
+        self.store
+            .lock()
+            .await
+            .find_profile(id)
+            .map(LogSource::for_profile)
+            .unwrap_or_default()
+    }
+
     async fn start_connection(
         &self,
         operation: &mut Operations,
@@ -266,7 +275,7 @@ impl App {
             .entry(id.to_owned())
             .or_insert_with(|| Connection {
                 runner: Runner::new(self.logs.clone()),
-                name: profile.name.clone(),
+                source: LogSource::default(),
                 retry_at: None,
                 reconnect: false,
             });
@@ -274,7 +283,7 @@ impl App {
         if restart {
             connection.runner.stop().await?;
         }
-        connection.name.clone_from(&profile.name);
+        connection.source = LogSource::for_profile(&profile);
         connection
             .runner
             .start(&profile, &store_dir, &frpc_path)
@@ -297,8 +306,9 @@ impl App {
         let result = self.start_connection(&mut operation, &id, restart).await;
         if let Err(err) = &result {
             let action = if restart { "重启" } else { "启动" };
+            let source = self.profile_source(&id).await;
             self.logs
-                .add_with_level("error", &format!("frpc {action}失败：{err}"));
+                .add_profile_line("error", &format!("frpc {action}失败：{err}"), &source);
         }
         self.emit_state(app, &operation).await;
         result
@@ -310,8 +320,9 @@ impl App {
         let id = self.selected_or(profile_id).await;
         let result = operation.stop_connection(&id).await;
         if let Err(err) = &result {
+            let source = self.profile_source(&id).await;
             self.logs
-                .add_with_level("error", &format!("停止 frpc 失败：{err}"));
+                .add_profile_line("error", &format!("停止 frpc 失败：{err}"), &source);
         }
         self.emit_state(app, &operation).await;
         result
@@ -360,9 +371,10 @@ impl App {
                 changed = true;
                 if auto_reconnect && connection.reconnect {
                     connection.retry_at = Some(Instant::now() + Duration::from_secs(5));
-                    self.logs.add_with_level(
+                    self.logs.add_profile_line(
                         "warning",
-                        &format!("[{}] frpc 意外退出，5 秒后自动重连", connection.name),
+                        "frpc 意外退出，5 秒后自动重连",
+                        &connection.source,
                     );
                 }
             }
@@ -378,8 +390,9 @@ impl App {
         }
         for id in ready {
             if let Err(err) = self.start_connection(&mut operation, &id, false).await {
+                let source = self.profile_source(&id).await;
                 self.logs
-                    .add_with_level("error", &format!("自动重连失败：{err}"));
+                    .add_profile_line("error", &format!("自动重连失败：{err}"), &source);
             }
         }
         if changed {
@@ -523,8 +536,9 @@ impl App {
                 self.logs
                     .add_with_level("warning", "frpc 不可用，已跳过启动时自动连接");
             } else if let Err(err) = self.start_connection(&mut operation, &id, false).await {
+                let source = self.profile_source(&id).await;
                 self.logs
-                    .add_with_level("error", &format!("启动时自动连接失败：{err}"));
+                    .add_profile_line("error", &format!("启动时自动连接失败：{err}"), &source);
             }
             self.emit_state(app, &operation).await;
         }

@@ -1,10 +1,26 @@
-//! Command-line entry point for the registered per-user NSIS uninstaller.
+//! Command-line entry point for the registered NSIS uninstaller.
 
 #[cfg(any(windows, test))]
 use std::{fs, io, path::Path, process::Command};
 
+/// NSIS stores its uninstall metadata under HKCU for per-user installs and
+/// under HKLM for machine-wide ones. The 32-bit installer writes through the
+/// 32-bit registry view, so both HKLM views are checked.
 #[cfg(windows)]
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\YuanYuanFRP";
+const UNINSTALL_KEYS: [(winreg::HKEY, &str); 3] = [
+    (
+        winreg::enums::HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\YuanYuanFRP",
+    ),
+    (
+        winreg::enums::HKEY_LOCAL_MACHINE,
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\YuanYuanFRP",
+    ),
+    (
+        winreg::enums::HKEY_LOCAL_MACHINE,
+        r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\YuanYuanFRP",
+    ),
+];
 
 #[cfg(any(windows, test))]
 fn uninstall_command(exe: &Path, install_dir: &Path, assume_yes: bool) -> io::Result<Command> {
@@ -33,20 +49,82 @@ fn uninstall_command(exe: &Path, install_dir: &Path, assume_yes: bool) -> io::Re
     Ok(command)
 }
 
+/// Starts the uninstaller. The NSIS installer runs at `highest` execution level,
+/// so CreateProcess refuses to start it from an unelevated app with
+/// ERROR_ELEVATION_REQUIRED; the shell can show the UAC prompt for that case.
+#[cfg(windows)]
+fn spawn_uninstaller(install_dir: &Path, assume_yes: bool) -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut command = uninstall_command(&exe, install_dir, assume_yes)?;
+    match command.spawn() {
+        Ok(_) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(740) => {
+            shell_execute(&install_dir.join("uninstall.exe"), assume_yes)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn shell_execute(uninstaller: &Path, assume_yes: bool) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+
+    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+        value.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file = wide(uninstaller.as_os_str());
+    let parameters: Vec<u16> = if assume_yes {
+        "/S\0".encode_utf16().collect()
+    } else {
+        vec![0]
+    };
+    let directory = wide(std::env::temp_dir().as_os_str());
+    // SAFETY: every string is NUL-terminated and outlives the call.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            parameters.as_ptr(),
+            directory.as_ptr(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 #[cfg(windows)]
 fn launch(assume_yes: bool) -> io::Result<()> {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    use winreg::RegKey;
 
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let key = hkcu.open_subkey(UNINSTALL_KEY)?;
-    // NSIS quotes the path when writing InstallLocation.
-    let registered_dir: String = key.get_value("InstallLocation")?;
-    let registered_dir = registered_dir.trim_matches('"');
-    let exe = std::env::current_exe()?;
-    let mut command = uninstall_command(&exe, Path::new(registered_dir), assume_yes)?;
-    // Exit promptly so NSIS can remove the executable that launched it.
-    command.spawn()?;
-    Ok(())
+    let mut last_error = None;
+    for (root, key_path) in UNINSTALL_KEYS {
+        let Ok(key) = RegKey::predef(root).open_subkey(key_path) else {
+            continue;
+        };
+        let Ok(registered_dir) = key.get_value::<String, _>("InstallLocation") else {
+            continue;
+        };
+        // NSIS quotes the path when writing InstallLocation.
+        let registered_dir = Path::new(registered_dir.trim_matches('"'));
+        // Only the entry that owns this executable validates; a stale entry for
+        // another install mode is skipped.
+        match spawn_uninstaller(registered_dir, assume_yes) {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "未找到 YuanYuanFRP 的安装信息")
+    }))
 }
 
 /// Return success when NSIS was launched. NSIS owns the cleanup and its exit status.

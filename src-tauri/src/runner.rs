@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use crate::loghub::LogHub;
+use crate::loghub::{LogHub, LogSource};
 use crate::store::now_rfc3339;
 use crate::toml::write_toml;
 use crate::types::{Profile, STATUS_ERROR, STATUS_RUNNING, STATUS_STOPPED};
@@ -44,7 +44,7 @@ struct Inner {
     job: Option<OwnedHandle>,
     snapshot: RunnerSnapshot,
     exit_check_failed: bool,
-    profile_name: Arc<str>,
+    source: LogSource,
 }
 
 impl Inner {
@@ -56,7 +56,7 @@ impl Inner {
         }
         self.snapshot = RunnerSnapshot::idle(status);
         self.exit_check_failed = false;
-        self.profile_name = Arc::from("");
+        self.source = LogSource::default();
     }
 }
 
@@ -74,7 +74,7 @@ impl Runner {
                 job: None,
                 snapshot: RunnerSnapshot::idle(STATUS_STOPPED),
                 exit_check_failed: false,
-                profile_name: Arc::from(""),
+                source: LogSource::default(),
             }),
             logs,
         }
@@ -131,7 +131,7 @@ impl Runner {
             has_child: true,
         };
         let token: Arc<str> = profile.token.as_str().into();
-        let name: Arc<str> = profile.name.as_str().into();
+        let source = LogSource::for_profile(profile);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
@@ -143,11 +143,11 @@ impl Runner {
                     self.logs.clone(),
                     token.clone(),
                     false,
-                    name.clone(),
+                    source.clone(),
                 );
             }
             if let Some(stderr) = stderr {
-                spawn_reader(stderr, self.logs.clone(), token, true, name.clone());
+                spawn_reader(stderr, self.logs.clone(), token, true, source.clone());
             }
             let message = format!("无法管理 frpc 进程组（PID {pid}）：{error}");
             inner.clear_child(STATUS_ERROR);
@@ -156,7 +156,7 @@ impl Runner {
                 Err(cleanup) => {
                     inner.child = Some(child);
                     inner.snapshot = snapshot;
-                    inner.profile_name = name;
+                    inner.source = source;
                     Err(format!("{message}。{cleanup}"))
                 }
             };
@@ -168,20 +168,23 @@ impl Runner {
             inner.job = Some(job);
         }
         inner.snapshot = snapshot;
-        inner.profile_name = name.clone();
-        self.logs
-            .add_with_level("info", &format!("[{name}] frpc 进程已启动（PID {pid}）"));
+        inner.source = source.clone();
+        self.logs.add_profile_line(
+            "info",
+            &format!("frpc 进程已启动（PID {pid}）"),
+            &source,
+        );
         if let Some(stdout) = stdout {
             spawn_reader(
                 stdout,
                 self.logs.clone(),
                 token.clone(),
                 false,
-                name.clone(),
+                source.clone(),
             );
         }
         if let Some(stderr) = stderr {
-            spawn_reader(stderr, self.logs.clone(), token, true, name.clone());
+            spawn_reader(stderr, self.logs.clone(), token, true, source);
         }
         Ok(())
     }
@@ -197,10 +200,13 @@ impl Runner {
         // Keep ownership if the wait fails or is cancelled. The monitor can
         // still observe the process, and another start cannot replace it.
         terminate_child(child, pid).await?;
-        let name = inner.profile_name.clone();
+        let source = inner.source.clone();
         inner.clear_child(STATUS_STOPPED);
-        self.logs
-            .add_with_level("info", &format!("[{name}] frpc 进程已停止（PID {pid}）"));
+        self.logs.add_profile_line(
+            "info",
+            &format!("frpc 进程已停止（PID {pid}）"),
+            &source,
+        );
         Ok(())
     }
 
@@ -224,7 +230,7 @@ impl Runner {
             Err(error) => {
                 let message = format!("无法查询 frpc 进程状态（PID {pid}）：{error}");
                 if !inner.exit_check_failed {
-                    self.logs.add_with_level("error", &message);
+                    self.logs.add_profile_line("error", &message, &inner.source);
                     inner.exit_check_failed = true;
                 }
                 return Err(message);
@@ -236,11 +242,12 @@ impl Runner {
         } else {
             (STATUS_ERROR, "error")
         };
-        let name = inner.profile_name.clone();
+        let source = inner.source.clone();
         inner.clear_child(state);
-        self.logs.add_with_level(
+        self.logs.add_profile_line(
             level,
-            &format!("[{name}] frpc 进程自行退出（PID {pid}，{status}）"),
+            &format!("frpc 进程自行退出（PID {pid}，{status}）"),
+            &source,
         );
         Ok(true)
     }
@@ -319,12 +326,12 @@ fn spawn_reader<R>(
     logs: Arc<LogHub>,
     token: Arc<str>,
     is_stderr: bool,
-    profile_name: Arc<str>,
+    source: LogSource,
 ) where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        read_output(reader, &logs, &token, is_stderr, &profile_name).await;
+        read_output(reader, &logs, &token, is_stderr, &source).await;
     });
 }
 
@@ -333,7 +340,7 @@ async fn read_output<R: AsyncRead + Unpin>(
     logs: &LogHub,
     token: &str,
     is_stderr: bool,
-    profile_name: &str,
+    source: &LogSource,
 ) {
     let stream = if is_stderr { "stderr" } else { "stdout" };
     let mut reader = BufReader::new(reader);
@@ -344,7 +351,11 @@ async fn read_output<R: AsyncRead + Unpin>(
         let bytes = match reader.fill_buf().await {
             Ok(bytes) => bytes,
             Err(error) => {
-                logs.add_with_level("error", &format!("读取 frpc {stream} 失败：{error}"));
+                logs.add_profile_line(
+                    "error",
+                    &format!("读取 frpc {stream} 失败：{error}"),
+                    source,
+                );
                 break;
             }
         };
@@ -362,16 +373,17 @@ async fn read_output<R: AsyncRead + Unpin>(
 
         if line_end.is_some() || end_of_stream {
             if oversized {
-                logs.add_with_level(
+                logs.add_profile_line(
                     "warning",
                     &format!("frpc {stream} 的一条输出超过 16 KiB，已省略"),
+                    source,
                 );
             } else if !line.is_empty() {
                 logs.add_frpc_line(
                     &String::from_utf8_lossy(&line),
                     token,
                     is_stderr,
-                    profile_name,
+                    source,
                 );
             }
             line.clear();
@@ -418,7 +430,14 @@ mod tests {
         let mut output = b"first\r\nbad \xff encoding\n".to_vec();
         output.extend(std::iter::repeat(b'x').take(MAX_OUTPUT_LINE_BYTES + 1));
         output.extend_from_slice(b"\nlast");
-        read_output(output.as_slice(), &logs, "", false, "").await;
+        read_output(
+            output.as_slice(),
+            &logs,
+            "",
+            false,
+            &LogSource::default(),
+        )
+        .await;
 
         let entries = logs.history();
         assert_eq!(entries.len(), 4);

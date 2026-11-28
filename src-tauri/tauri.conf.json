@@ -49,9 +49,9 @@
     ],
     "windows": {
       "nsis": {
-        "installMode": "currentUser",
+        "installMode": "both",
         "languages": ["SimpChinese", "English"],
-        "displayLanguageSelector": false,
+        "displayLanguageSelector": true,
         "installerHooks": "windows/hooks.nsi",
         "compression": "lzma",
         "installerIcon": "icons/icon.ico",

@@ -103,7 +103,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: "zh-CN".into(),
-            theme: "dark".into(),
+            theme: "system".into(),
             close_to_tray: true,
             auto_start: false,
             auto_connect: false,
@@ -158,6 +158,10 @@ pub struct LogEntry {
     pub time: String,
     pub level: String,
     pub message: String,
+    /// Empty for application-wide messages that belong to no profile.
+    pub profile_id: String,
+    /// Tunnel name parsed from the frpc line; empty for connection-level output.
+    pub tunnel: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

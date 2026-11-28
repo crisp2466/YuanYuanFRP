@@ -109,19 +109,33 @@ fn frpc_file_name() -> &'static str {
     }
 }
 
+/// frpc always lives in the per-user data directory, independent of where the
+/// app itself is installed, so upgrades and re-installs keep one copy.
+fn managed_binary_dir(store_dir: &Path) -> PathBuf {
+    let dir = store_dir.join("bin");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 /// Keep the legacy copy in place, and promote a complete copy on the same filesystem.
+/// Older builds kept frpc in `<安装目录>\frpc` and then `<安装目录>\bin`.
 fn migrate_legacy_binary(app_dir: &Path, new_dir: &Path) {
-    let legacy = app_dir.join("frpc").join(frpc_file_name());
     let target = new_dir.join(frpc_file_name());
-    if target.exists() || !is_executable_file(&legacy) {
+    if target.exists() {
         return;
     }
-    let Ok(stage) = StagingDirectory::new(new_dir) else {
-        return;
-    };
-    let staged = stage.0.join(frpc_file_name());
-    if std::fs::copy(&legacy, &staged).is_ok() {
-        let _ = std::fs::rename(staged, target);
+    for legacy_dir in [app_dir.join("frpc"), app_dir.join("bin")] {
+        let legacy = legacy_dir.join(frpc_file_name());
+        if !is_executable_file(&legacy) {
+            continue;
+        }
+        let Ok(stage) = StagingDirectory::new(new_dir) else {
+            return;
+        };
+        let staged = stage.0.join(frpc_file_name());
+        if std::fs::copy(&legacy, &staged).is_ok() && std::fs::rename(&staged, &target).is_ok() {
+            return;
+        }
     }
 }
 
@@ -143,9 +157,9 @@ fn archive_name(version: &str) -> Result<String, String> {
 }
 
 impl Updater {
-    pub fn new(app_dir: &Path) -> Self {
+    pub fn new(app_dir: &Path, store_dir: &Path) -> Self {
         // Some security suites silently block executables in a directory named "frpc".
-        let dir = app_dir.join("bin");
+        let dir = managed_binary_dir(store_dir);
         migrate_legacy_binary(app_dir, &dir);
         Self {
             dir,
