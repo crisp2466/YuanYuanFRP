@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, computed, onMounted } from "vue";
-import { NCard, NSwitch, NButton, NProgress } from "naive-ui";
+import { NCard, NSwitch, NButton, NProgress, NModal } from "naive-ui";
 import { RefreshCw, Download } from "lucide-vue-next";
 import { getVersion } from "@tauri-apps/api/app";
 import { useStore } from "../store";
@@ -23,6 +23,7 @@ onMounted(async () => {
   } catch {
     appVersion.value = "";
   }
+  void loadFrpcVersions();
 });
 
 // 只在首次拿到后端设置时初始化草稿；主题自动保存会推送新 state，
@@ -63,9 +64,53 @@ const languageOptions = [
 
 const sourceOptions = computed(() => [
   { label: t("settings.source.ghproxy"), value: "ghproxy" },
+  { label: t("settings.source.ghfast"), value: "ghfast" },
   { label: t("settings.source.github"), value: "github" },
 ]);
 const runtime = computed(() => state.appState?.runtime);
+
+const frpcVersions = ref<string[]>([]);
+const selectedVersion = ref("");
+const loadingVersions = ref(false);
+const versionWarning = ref(false);
+
+async function loadFrpcVersions() {
+  if (loadingVersions.value || frpcVersions.value.length) return;
+  loadingVersions.value = true;
+  try {
+    const versions = await store.loadFrpcVersions();
+    frpcVersions.value = versions;
+    if (!versions.includes(selectedVersion.value)) {
+      selectedVersion.value = versions[0] ?? "";
+    }
+  } finally {
+    loadingVersions.value = false;
+  }
+}
+
+const versionWarningText = computed(() =>
+  t("settings.versionWarning")
+    .replace("{version}", selectedVersion.value)
+    .replace("{latest}", runtime.value?.latestVersion ?? ""),
+);
+
+function requestInstall() {
+  const latest = runtime.value?.latestVersion;
+  if (latest && selectedVersion.value && selectedVersion.value !== latest) {
+    versionWarning.value = true;
+    return;
+  }
+  void store.installUpdate(false, selectedVersion.value || undefined);
+}
+
+function confirmInstall() {
+  void store.installUpdate(false, selectedVersion.value);
+}
+
+async function checkUpdate() {
+  await store.checkForUpdate();
+  void loadFrpcVersions();
+}
 
 const downloadStageLabel = computed(() => {
   const d = state.download;
@@ -183,6 +228,19 @@ async function openAppReleases() {
             </select>
           </div>
           <div class="settings-row">
+            <label class="settings-row-label" for="settings-frpc-version">{{ t("settings.frpcVersion") }}</label>
+            <select
+              id="settings-frpc-version"
+              v-model="selectedVersion"
+              class="field-select settings-control"
+              :disabled="loadingVersions || state.busy || !!state.download?.active"
+            >
+              <option v-for="version in frpcVersions" :key="version" :value="version">
+                {{ version }}<template v-if="version === runtime?.latestVersion"> ({{ t("settings.latestTag") }})</template>
+              </option>
+            </select>
+          </div>
+          <div class="settings-row">
             <div>
               <div class="settings-row-label">{{ t("settings.autoUpdate") }}</div>
               <div class="settings-row-desc">{{ t("settings.autoUpdateDesc") }}</div>
@@ -209,7 +267,7 @@ async function openAppReleases() {
           </div>
           <div class="settings-row settings-row--actions">
             <div class="frpc-update-actions">
-              <n-button size="small" :loading="state.busy" @click="store.checkForUpdate">
+              <n-button size="small" :loading="state.busy" @click="checkUpdate">
                 <template #icon><RefreshCw :size="14" /></template>
                 {{ t("settings.checkUpdate") }}
               </n-button>
@@ -217,8 +275,8 @@ async function openAppReleases() {
                 size="small"
                 type="primary"
                 :loading="state.busy"
-                :disabled="!runtime?.probed || (runtime.installed && !runtime.updateAvailable) || state.download?.active || hasRunningProcesses"
-                @click="store.installUpdate()"
+                :disabled="!runtime?.probed || !selectedVersion || selectedVersion === runtime.version || state.download?.active || hasRunningProcesses"
+                @click="requestInstall"
               >
                 <template #icon><Download :size="14" /></template>
                 {{ t(runtime?.installed ? "settings.installUpdate" : "dashboard.installNow") }}
@@ -228,7 +286,18 @@ async function openAppReleases() {
           <div v-if="state.download && (state.download.active || state.download.stage === 'error')" class="download-progress">
             <div class="download-progress-label">
               <span>{{ downloadStageLabel || (state.download.stage === "error" ? t("settings.downloadError") : "") }}</span>
-              <span class="download-progress-pct">{{ state.download.percent }}%</span>
+              <span class="download-progress-meta">
+                <span class="download-progress-pct">{{ state.download.percent }}%</span>
+                <n-button
+                  v-if="state.download.active"
+                  size="tiny"
+                  quaternary
+                  :disabled="state.busy"
+                  @click="store.cancelUpdate()"
+                >
+                  {{ t("common.cancel") }}
+                </n-button>
+              </span>
             </div>
             <n-progress
               type="line"
@@ -289,6 +358,15 @@ async function openAppReleases() {
       </div>
     </n-card>
 
+    <n-modal
+      v-model:show="versionWarning"
+      preset="dialog"
+      :title="t('settings.versionWarningTitle')"
+      :content="versionWarningText"
+      :positive-text="t('common.confirm')"
+      :negative-text="t('common.cancel')"
+      @positive-click="confirmInstall"
+    />
   </div>
 </template>
 
@@ -302,5 +380,11 @@ async function openAppReleases() {
 .app-update-row {
   margin-top: 12px;
   gap: 12px;
+}
+
+.download-progress-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 </style>

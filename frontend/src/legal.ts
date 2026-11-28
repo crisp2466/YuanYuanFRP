@@ -53,7 +53,7 @@ const zh: Record<LegalTab, LegalDocument> = {
       {
         heading: "仅保存在本机的数据",
         bullets: [
-          "配置组、隧道和应用设置保存在 %APPDATA%\\cn.yuanyuan.frp 下的 profiles.json、settings.json、active.json。",
+          "配置组、隧道和应用设置保存在 %APPDATA%\\YuanYuanFRP 下的 profiles.json、settings.json、active.json（旧版位于 %APPDATA%\\cn.yuanyuan.frp，会自动迁移）。",
           "服务器地址、端口和 Token 以明文 JSON 保存在上述文件中；本软件不会额外加密这些字段，请保护好你的 Windows 账户与磁盘数据。",
           "运行时会在 toml\\<配置 ID>.toml 生成 frpc 配置，其中可能包含 Token；请不要把该目录或文件分享给他人。",
           "日志仅保存在内存中，退出程序后即清空，不会写入文件或上传。",
@@ -86,7 +86,7 @@ const zh: Record<LegalTab, LegalDocument> = {
       {
         heading: "数据删除与未成年人",
         bullets: [
-          "卸载时勾选“删除应用程序数据”，或手动删除 %APPDATA%\\cn.yuanyuan.frp（以及旧版 %APPDATA%\\YuanYuanFRP），即可清除本地数据。",
+          "卸载时勾选“删除应用程序数据”，或手动删除 %APPDATA%\\YuanYuanFRP（以及旧版 %APPDATA%\\cn.yuanyuan.frp），即可清除本地数据。",
           "未成年人应在监护人指导下使用，并由监护人帮助理解本协议与网络安全风险。",
         ],
       },
@@ -221,7 +221,7 @@ const en: Record<LegalTab, LegalDocument> = {
       {
         heading: "Data stored only on this device",
         bullets: [
-          "Profiles, tunnels, and app settings are stored under %APPDATA%\\cn.yuanyuan.frp in profiles.json, settings.json, and active.json.",
+          "Profiles, tunnels, and app settings are stored under %APPDATA%\\YuanYuanFRP in profiles.json, settings.json, and active.json (older builds used %APPDATA%\\cn.yuanyuan.frp and migrate automatically).",
           "Server addresses, ports, and tokens are stored as plain JSON in those files. The app does not add encryption on top; protect your Windows account and disk.",
           "At runtime, toml\\<profile-id>.toml is generated for frpc and may contain your token. Do not share this folder or these files.",
           "Logs are kept in memory only and are lost when the app exits; they are never written to disk or uploaded.",
@@ -254,7 +254,7 @@ const en: Record<LegalTab, LegalDocument> = {
       {
         heading: "Data deletion and minors",
         bullets: [
-          "To erase local data, select \"Delete application data\" during uninstall, or delete %APPDATA%\\cn.yuanyuan.frp (and the legacy %APPDATA%\\YuanYuanFRP) manually.",
+          "To erase local data, select \"Delete application data\" during uninstall, or delete %APPDATA%\\YuanYuanFRP (and the legacy %APPDATA%\\cn.yuanyuan.frp) manually.",
           "Minors should use the app under the guidance of a guardian, who should help them understand this agreement and network security risks.",
         ],
       },

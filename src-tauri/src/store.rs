@@ -1,6 +1,6 @@
 //! Persistent storage for profiles, settings and the active selection.
-//! Files live under `%APPDATA%\cn.yuanyuan.frp` (the bundle id, which the
-//! NSIS uninstaller's "Delete app data" checkbox also clears).
+//! Files live under `%APPDATA%\YuanYuanFRP` (the NSIS uninstaller's
+//! "Delete app data" checkbox also clears the older `cn.yuanyuan.frp` folder).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::id::new_id;
-use crate::types::{Profile, Settings, FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB};
+use crate::types::{Profile, Settings, FRPC_SOURCE_GHFAST, FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB};
 use crate::validation::{valid_profile_id, validate_profile};
 
 const PROFILES_FILE: &str = "profiles.json";
@@ -16,7 +16,7 @@ const SETTINGS_FILE: &str = "settings.json";
 const ACTIVE_FILE: &str = "active.json";
 const LANGUAGES: &[&str] = &["zh-CN", "en"];
 const THEMES: &[&str] = &["system", "dark", "light"];
-const FRPC_SOURCES: &[&str] = &[FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB];
+const FRPC_SOURCES: &[&str] = &[FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GHFAST, FRPC_SOURCE_GITHUB];
 
 pub struct Store {
     dir: PathBuf,

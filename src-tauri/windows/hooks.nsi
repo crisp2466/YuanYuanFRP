@@ -28,6 +28,9 @@
 
 Var YYEnvAppData
 Var YYDefenderPath
+Var YYLegacyDefenderPath
+; Set by the options page in the custom installer template (1 = add exclusions).
+Var YYDefenderOpt
 
 ; ---------------------------------------------------------------------------
 ; Windows Security exclusions
@@ -37,11 +40,12 @@ Var YYDefenderPath
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
   ${AndIf} $UpdateMode <> 1
+  ${AndIf} $YYDefenderOpt = 1
     InitPluginsDir
     File /oname=$PLUGINSDIR\yyfrp-defender.ps1 "${YY_INSTALLER_DIR}\defender.ps1"
     ; frpc lives in the per-user data directory, which is not $INSTDIR.
     ReadEnvStr $YYEnvAppData "APPDATA"
-    StrCpy $YYDefenderPath "$YYEnvAppData\${BUNDLEID}\bin"
+    StrCpy $YYDefenderPath "$YYEnvAppData\YuanYuanFRP\bin"
     DetailPrint "正在将安装目录与 frpc 目录添加到 Windows 安全中心排除项..."
     ; Sysnative addresses 64-bit PowerShell from the 32-bit installer stub;
     ; the Defender module is only available there.
@@ -85,9 +89,10 @@ Var YYDefenderPath
     InitPluginsDir
     File /oname=$PLUGINSDIR\yyfrp-defender.ps1 "${YY_INSTALLER_DIR}\defender.ps1"
     ReadEnvStr $YYEnvAppData "APPDATA"
-    StrCpy $YYDefenderPath "$YYEnvAppData\${BUNDLEID}\bin"
+    StrCpy $YYDefenderPath "$YYEnvAppData\YuanYuanFRP\bin"
+    StrCpy $YYLegacyDefenderPath "$YYEnvAppData\${BUNDLEID}\bin"
     DetailPrint "正在移除 Windows 安全中心排除项..."
-    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\yyfrp-defender.ps1" -Mode Remove -TargetPath "$INSTDIR|$YYDefenderPath"'
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\yyfrp-defender.ps1" -Mode Remove -TargetPath "$INSTDIR|$YYDefenderPath|$YYLegacyDefenderPath"'
     Pop $0
     Pop $1
     Delete "$PLUGINSDIR\yyfrp-defender.ps1"
@@ -100,15 +105,16 @@ Var YYDefenderPath
     RMDir "$INSTDIR"
   ${EndIf}
 
-  ; The stock uninstaller already removes $APPDATA\${BUNDLEID} (cn.yuanyuan.frp)
-  ; and $LOCALAPPDATA\${BUNDLEID} when "Delete app data" is checked. Older
-  ; builds used YuanYuanFRP as the folder name; migration copies data to the
-  ; new location without removing the source, so clean up any leftover legacy
-  ; folders here as well.
+  ; The stock uninstaller removes $APPDATA\${BUNDLEID} (cn.yuanyuan.frp) and
+  ; $LOCALAPPDATA\${BUNDLEID} when "Delete app data" is checked. The app's
+  ; data folder now lives in $APPDATA\YuanYuanFRP, so remove it here as well;
+  ; the old bundle-id folder and legacy leftovers are still cleaned up, since
+  ; migration copies data to the new location without removing the source.
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     SetShellVarContext current
     RmDir /r "$APPDATA\YuanYuanFRP"
+    RmDir /r "$APPDATA\${BUNDLEID}"
     ${If} ${FileExists} "$APPDATA\YuanYuanFRP\*.*"
     ${OrIf} ${FileExists} "$APPDATA\${BUNDLEID}\*.*"
     ${OrIf} ${FileExists} "$LOCALAPPDATA\${BUNDLEID}\*.*"

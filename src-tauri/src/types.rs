@@ -83,6 +83,7 @@ pub struct Profile {
 
 pub const FRPC_SOURCE_GITHUB: &str = "github";
 pub const FRPC_SOURCE_GHPROXY: &str = "ghproxy";
+pub const FRPC_SOURCE_GHFAST: &str = "ghfast";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default, rename_all = "camelCase")]
@@ -169,6 +170,20 @@ pub struct LogEntry {
     pub profile_id: String,
     /// Tunnel name parsed from the frpc line; empty for connection-level output.
     pub tunnel: String,
+    /// "frpc" for child output, "app" for messages produced by the client.
+    #[serde(default)]
+    pub source: String,
+}
+
+/// Emitted when an frpc process fails after it was started, so the UI can
+/// report the reason instead of only appending it to the log history.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessFailure {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub status: String,
+    pub message: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -183,11 +183,25 @@ pub async fn install_update(
     state: State<'_, Arc<App>>,
     app: AppHandle,
     on_launch: Option<bool>,
+    version: Option<String>,
 ) -> Result<(), String> {
     state
         .inner()
-        .install(&app, on_launch.unwrap_or_default())
+        .install(&app, on_launch.unwrap_or_default(), version)
         .await
+}
+
+#[tauri::command]
+pub async fn list_frpc_versions(
+    state: State<'_, Arc<App>>,
+    app: AppHandle,
+) -> Result<Vec<String>, String> {
+    state.frpc_versions(&app).await
+}
+
+#[tauri::command]
+pub async fn cancel_update(state: State<'_, Arc<App>>) -> Result<(), String> {
+    state.inner().cancel_install().await
 }
 
 #[tauri::command]

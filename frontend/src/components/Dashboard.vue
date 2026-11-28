@@ -50,6 +50,13 @@ const duration = computed(() => {
   ].map((value) => String(value).padStart(2, "0")).join(":");
 });
 
+const lastFailure = computed(() => {
+  if (status.value !== "error" && status.value !== "reconnecting") return "";
+  const entry = [...state.logs].reverse().find(
+    (log) => log.profileId === props.profile.id && log.level === "error",
+  );
+  return entry?.message.replace(/^\[[^\]]*\]\s*/, "") ?? "";
+});
 const activeTunnels = computed(() => props.profile.proxies.filter((proxy) => !proxy.disabled).length);
 const latestLogs = computed(() => {
   const formatter = new Intl.DateTimeFormat(getLanguage(), { timeStyle: "medium", hourCycle: "h23" });
@@ -82,6 +89,7 @@ const downloadLabel = computed(() => {
           </div>
           <h2 id="connection-title">{{ profile.name }}</h2>
           <p class="connection-endpoint">{{ server }}</p>
+          <p v-if="lastFailure" class="connection-error" role="alert" :title="lastFailure">{{ lastFailure }}</p>
         </div>
         <div class="connection-actions">
           <n-button
@@ -163,7 +171,12 @@ const downloadLabel = computed(() => {
         >
           {{ runtime.installed ? t("settings.installUpdate") : t("dashboard.installNow") }}
         </n-button>
-        <span v-else class="download-progress-pct">{{ state.download?.percent }}%</span>
+        <div v-else class="install-progress">
+          <span class="download-progress-pct">{{ state.download?.percent }}%</span>
+          <n-button size="tiny" quaternary :disabled="state.busy" @click="store.cancelUpdate()">
+            {{ t("common.cancel") }}
+          </n-button>
+        </div>
       </div>
       <n-progress
         v-if="downloadActive"
@@ -195,3 +208,24 @@ const downloadLabel = computed(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.install-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.connection-error {
+  margin: 6px 0 0;
+  max-width: 46rem;
+  color: var(--yy-danger);
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  word-break: break-all;
+}
+</style>

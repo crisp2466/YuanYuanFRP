@@ -172,6 +172,7 @@ button:disabled {
 
 .sidebar {
   grid-area: sidebar;
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 19px;
@@ -179,6 +180,38 @@ button:disabled {
   padding: 14px 11px 12px;
   background: var(--yy-sidebar);
   border-inline-end: 1px solid var(--yy-border);
+}
+
+.sidebar-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-end: -4px;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-end: 4px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+
+.sidebar-resize:hover::after,
+.sidebar-resize:active::after {
+  background: var(--yy-primary);
+}
+
+body.is-resizing-sidebar {
+  cursor: col-resize;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sidebar-nav {
@@ -286,6 +319,7 @@ button:disabled {
   padding: 1px 2px 3px;
   margin: 0 -2px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   list-style: none;
 }
 
@@ -435,6 +469,7 @@ button:disabled {
   min-height: 0;
   padding: 1px var(--yy-content-padding) 24px;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 
 .content > * {

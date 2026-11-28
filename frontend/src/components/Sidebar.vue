@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   Activity,
   CircleMinus,
@@ -81,10 +81,64 @@ async function deleteProfile(id: string) {
     addProfileButton.value?.focus();
   }
 }
+
+const SIDEBAR_WIDTH_KEY = "yy-sidebar-width";
+const SIDEBAR_MIN_WIDTH = 180;
+const SIDEBAR_MAX_WIDTH = 420;
+const sidebarEl = ref<HTMLElement | null>(null);
+let resizeStartX = 0;
+let resizeStartWidth = 0;
+let resizeMoved = false;
+
+function applySidebarWidth(width: number | null) {
+  const shell = sidebarEl.value?.closest<HTMLElement>(".app-shell");
+  if (!shell) return;
+  if (width === null) shell.style.removeProperty("--yy-sidebar-width");
+  else shell.style.setProperty("--yy-sidebar-width", `${width}px`);
+}
+
+function clampSidebarWidth(width: number) {
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
+}
+
+function startResize(event: PointerEvent) {
+  if (!sidebarEl.value) return;
+  resizeStartX = event.clientX;
+  resizeStartWidth = sidebarEl.value.getBoundingClientRect().width;
+  resizeMoved = false;
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  document.body.classList.add("is-resizing-sidebar");
+}
+
+function moveResize(event: PointerEvent) {
+  if (!document.body.classList.contains("is-resizing-sidebar")) return;
+  resizeMoved = true;
+  applySidebarWidth(clampSidebarWidth(resizeStartWidth + event.clientX - resizeStartX));
+}
+
+function endResize(event: PointerEvent) {
+  if (!document.body.classList.contains("is-resizing-sidebar")) return;
+  document.body.classList.remove("is-resizing-sidebar");
+  if (!resizeMoved) return;
+  const width = clampSidebarWidth(resizeStartWidth + event.clientX - resizeStartX);
+  localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width));
+}
+
+function resetSidebarWidth() {
+  localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+  applySidebarWidth(null);
+}
+
+onMounted(() => {
+  const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+  if (saved >= SIDEBAR_MIN_WIDTH && saved <= SIDEBAR_MAX_WIDTH) applySidebarWidth(saved);
+});
+
+onBeforeUnmount(() => document.body.classList.remove("is-resizing-sidebar"));
 </script>
 
 <template>
-  <nav class="sidebar" :aria-label="t('nav.main')">
+  <nav ref="sidebarEl" class="sidebar" :aria-label="t('nav.main')">
     <section class="sidebar-profiles" aria-labelledby="profiles-heading">
       <div class="sidebar-section-header">
         <h2 id="profiles-heading">{{ t("profiles.title") }}</h2>
@@ -228,5 +282,17 @@ async function deleteProfile(id: string) {
         <span>{{ t("nav." + page.view) }}</span>
       </button>
     </div>
+    <div
+      class="sidebar-resize"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="t('sidebar.resize')"
+      :title="t('sidebar.resizeHint')"
+      @pointerdown="startResize"
+      @pointermove="moveResize"
+      @pointerup="endResize"
+      @pointercancel="endResize"
+      @dblclick="resetSidebarWidth"
+    ></div>
   </nav>
 </template>

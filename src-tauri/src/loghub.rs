@@ -57,13 +57,19 @@ impl LogHub {
     }
 
     pub fn add_with_level(&self, level: &str, line: &str) {
-        self.append(normalize_level(level), sanitize(line), "", "");
+        self.append(normalize_level(level), sanitize(line), "", "", "app");
     }
 
     /// An application message about one profile, prefixed like frpc output.
     pub fn add_profile_line(&self, level: &str, line: &str, source: &LogSource) {
         let message = prefixed(sanitize(line), &source.profile_name);
-        self.append(normalize_level(level), message, &source.profile_id, "");
+        self.append(
+            normalize_level(level),
+            message,
+            &source.profile_id,
+            "",
+            "app",
+        );
     }
 
     pub fn add_frpc_line(&self, line: &str, token: &str, is_stderr: bool, source: &LogSource) {
@@ -77,14 +83,21 @@ impl LogHub {
         if !token.is_empty() {
             // Match the token in the same display form as the incoming line.
             let display_token = sanitize(token);
-            if !display_token.is_empty() && line.contains(&display_token) {
-                line = line.replace(&display_token, "[REDACTED]");
+            if !display_token.is_empty() {
+                line = redact(&line, &display_token);
             }
         }
-        self.append(level, line, &source.profile_id, tunnel);
+        self.append(level, line, &source.profile_id, tunnel, "frpc");
     }
 
-    fn append(&self, level: &str, mut message: String, profile_id: &str, tunnel: &str) {
+    fn append(
+        &self,
+        level: &str,
+        mut message: String,
+        profile_id: &str,
+        tunnel: &str,
+        source: &str,
+    ) {
         if message.trim().is_empty() {
             return;
         }
@@ -107,11 +120,47 @@ impl LogHub {
                 message,
                 profile_id: profile_id.to_string(),
                 tunnel: tunnel.to_string(),
+                source: source.to_string(),
             });
             if inner.entries.len() > self.cap {
                 inner.entries.pop_front();
             }
         }
+    }
+
+    /// The newest entry ID, so a caller can mark where a process started.
+    pub fn last_id(&self) -> i64 {
+        self.inner.lock().map(|inner| inner.last_id).unwrap_or(0)
+    }
+
+    /// The most recent frpc output line for a profile, without its display
+    /// prefix. `after_id` limits the result to the current process run.
+    pub fn last_frpc_line(
+        &self,
+        profile_id: &str,
+        profile_name: &str,
+        after_id: i64,
+    ) -> Option<String> {
+        let inner = self.inner.lock().ok()?;
+        let prefix = if profile_name.is_empty() {
+            String::new()
+        } else {
+            format!("[{}] ", sanitize(profile_name))
+        };
+        inner
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.id > after_id && entry.profile_id == profile_id && entry.source == "frpc"
+            })
+            .map(|entry| {
+                entry
+                    .message
+                    .strip_prefix(&prefix)
+                    .unwrap_or(&entry.message)
+                    .to_string()
+            })
     }
 
     pub fn history(&self) -> Vec<LogEntry> {
@@ -221,6 +270,29 @@ fn normalize_level(level: &str) -> &'static str {
         "debug" | "trace" => "debug",
         _ => "info",
     }
+}
+
+/// Replaces standalone token occurrences only. A plain substring replacement
+/// mangles words such as `loginFailExit` when the token is one character.
+fn redact(line: &str, token: &str) -> String {
+    let boundary = |ch: Option<char>| ch.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(index) = rest.find(token) {
+        let before = rest[..index].chars().next_back();
+        let after = rest[index + token.len()..].chars().next();
+        if boundary(before) && boundary(after) {
+            out.push_str(&rest[..index]);
+            out.push_str("[REDACTED]");
+            rest = &rest[index + token.len()..];
+        } else {
+            let ch = rest[index..].chars().next().unwrap_or_default();
+            out.push_str(&rest[..index + ch.len_utf8()]);
+            rest = &rest[index + ch.len_utf8()..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn prefixed(line: String, profile_name: &str) -> String {
@@ -433,6 +505,21 @@ mod tests {
         let history = logs.history();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].message, "[Office] link [REDACTED]  second line");
+    }
+
+    #[test]
+    fn redacts_standalone_tokens_without_mangling_words() {
+        let logs = LogHub::new(10);
+        logs.add_frpc_line(
+            "loginFailExit with token=x and x",
+            "x",
+            false,
+            &LogSource::default(),
+        );
+        assert_eq!(
+            logs.history()[0].message,
+            "loginFailExit with token=[REDACTED] and [REDACTED]"
+        );
     }
 
     #[test]

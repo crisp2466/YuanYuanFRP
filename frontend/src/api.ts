@@ -81,6 +81,16 @@ export interface LogEntry {
   message: string;
   profileId: string;
   tunnel: string;
+  /** "frpc" for child output, "app" for messages produced by the client. */
+  source: string;
+}
+
+/** An frpc process failed after it was started (start failure or crash). */
+export interface ProcessFailure {
+  profileId: string;
+  profileName: string;
+  status: string;
+  message: string;
 }
 
 export interface ValidationIssue {
@@ -240,17 +250,26 @@ export async function openAppReleases(): Promise<void> {
   window.open("https://github.com/paeardog/YuanYuanFRP/releases", "_blank", "noopener,noreferrer");
 }
 
-export async function installUpdate(onLaunch = false): Promise<void> {
-  if (isTauri) return invoke<void>("install_update", { onLaunch });
+export async function installUpdate(onLaunch = false, version?: string): Promise<void> {
+  if (isTauri) return invoke<void>("install_update", { onLaunch, version: version ?? null });
   if (mockStateValue.processes.length) throw new Error("请先停止全部 frpc 进程再更新");
   mockStateValue.runtime = {
     ...mockStateValue.runtime,
     installed: true,
-    version: "0.72.0",
+    version: version ?? "0.72.0",
     latestVersion: "0.72.0",
     updateAvailable: false,
   };
   addMockLog("frpc 已安装（预览模式）");
+}
+
+export async function listFrpcVersions(): Promise<string[]> {
+  if (isTauri) return invoke<string[]>("list_frpc_versions");
+  return ["0.72.0", "0.71.1", "0.70.0", "0.61.1"];
+}
+
+export async function cancelUpdate(): Promise<void> {
+  if (isTauri) return invoke<void>("cancel_update");
 }
 
 export async function hideWindow(): Promise<void> {
@@ -291,6 +310,10 @@ export function onLogsBatch(cb: (logs: LogEntry[]) => void): Promise<Unsubscribe
     return Promise.resolve(() => { mockLogSubscribers.delete(cb); });
   }
   return subscribe<LogEntry[]>("logs:batch", cb);
+}
+
+export function onProcessFailed(cb: (failure: ProcessFailure) => void): Promise<Unsubscribe> {
+  return subscribe<ProcessFailure>("process:failed", cb);
 }
 
 export function onUpdateProgress(cb: (progress: DownloadProgress) => void): Promise<Unsubscribe> {
@@ -478,13 +501,13 @@ function validateMockProfile(profile: Profile): ValidationIssue[] {
 }
 
 const mockLogEntries: LogEntry[] = [
-  { id: 1, time: new Date().toISOString(), level: "info", message: "已进入浏览器预览模式", profileId: "", tunnel: "" },
+  { id: 1, time: new Date().toISOString(), level: "info", message: "已进入浏览器预览模式", profileId: "", tunnel: "", source: "app" },
 ];
 const mockLogSubscribers = new Set<(batch: LogEntry[]) => void>();
 let mockNextLogId = 1;
 
 function addMockLog(message: string, profileId = "", tunnel = "") {
-  const entry: LogEntry = { id: ++mockNextLogId, time: new Date().toISOString(), level: "info", message, profileId, tunnel };
+  const entry: LogEntry = { id: ++mockNextLogId, time: new Date().toISOString(), level: "info", message, profileId, tunnel, source: "app" };
   mockLogEntries.push(entry);
   if (mockLogEntries.length > 1000) mockLogEntries.shift();
   for (const cb of mockLogSubscribers) cb([entry]);

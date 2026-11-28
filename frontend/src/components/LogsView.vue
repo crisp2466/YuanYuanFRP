@@ -103,7 +103,7 @@ function toggleFollow() {
         </select>
       </div>
       <div class="log-actions">
-        <n-button size="small" :secondary="follow" :aria-pressed="follow" @click="toggleFollow">
+        <n-button size="small" :type="follow ? 'primary' : 'default'" :secondary="follow" :aria-pressed="follow" @click="toggleFollow">
           <template #icon><ArrowDown :size="14" /></template>
           {{ t("logs.follow") }}
         </n-button>

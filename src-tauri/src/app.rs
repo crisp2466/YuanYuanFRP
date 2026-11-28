@@ -13,8 +13,8 @@ use crate::loghub::{LogHub, LogSource};
 use crate::runner::Runner;
 use crate::store::{validate_settings, Store};
 use crate::types::{
-    AppState, DownloadProgress, Profile, ProfileProcess, RuntimeInfo, Settings, ValidationIssue,
-    STATUS_STOPPED,
+    AppState, DownloadProgress, ProcessFailure, Profile, ProfileProcess, RuntimeInfo, Settings,
+    ValidationIssue, STATUS_ERROR, STATUS_STOPPED,
 };
 use crate::update::Updater;
 use crate::validation::validate_profile;
@@ -262,7 +262,7 @@ impl App {
         if let Some(connection) = operation.connections.get_mut(id) {
             connection.retry_at = None;
             if !restart {
-                connection.runner.check_exit().await;
+                let _ = connection.runner.check_exit().await;
                 if connection.runner.snapshot().await.has_child {
                     return Ok(());
                 }
@@ -363,12 +363,19 @@ impl App {
         let install_in_progress = operation.install_cancel.is_some();
         let mut changed = false;
         let mut ready = Vec::new();
+        let mut failures = Vec::new();
         for (id, connection) in &mut operation.connections {
             if !auto_reconnect && connection.retry_at.take().is_some() {
                 changed = true;
             }
-            if connection.runner.check_exit().await {
+            if let Some(exit) = connection.runner.check_exit().await {
                 changed = true;
+                failures.push(ProcessFailure {
+                    profile_id: id.clone(),
+                    profile_name: connection.source.profile_name.to_string(),
+                    status: exit.status,
+                    message: exit.message,
+                });
                 if auto_reconnect && connection.reconnect {
                     connection.retry_at = Some(Instant::now() + Duration::from_secs(5));
                     self.logs.add_profile_line(
@@ -391,13 +398,40 @@ impl App {
         for id in ready {
             if let Err(err) = self.start_connection(&mut operation, &id, false).await {
                 let source = self.profile_source(&id).await;
-                self.logs
-                    .add_profile_line("error", &format!("自动重连失败：{err}"), &source);
+                let message = format!("自动重连失败：{err}");
+                self.logs.add_profile_line("error", &message, &source);
+                failures.push(ProcessFailure {
+                    profile_id: id.clone(),
+                    profile_name: source.profile_name.to_string(),
+                    status: STATUS_ERROR.into(),
+                    message,
+                });
             }
         }
         if changed {
             self.emit_state(app, &operation).await;
         }
+        for failure in failures {
+            let _ = app.emit("process:failed", failure);
+        }
+    }
+
+    pub async fn frpc_versions(&self, app: &AppHandle) -> Result<Vec<String>, String> {
+        let versions = crate::update::list_versions().await.inspect_err(|err| {
+            self.logs
+                .add_with_level("warning", &format!("获取 frpc 版本列表失败：{err}"));
+        })?;
+        // 列表按新到旧返回；顺带回填 latest，避免「最新版本」为空时跳过旧版警告。
+        if let Some(latest) = versions.first() {
+            let mut updater = self.updater.lock().await;
+            updater.set_latest_version(latest.clone());
+            let operation = self.operations.lock().await;
+            if !operation.closing {
+                *self.runtime.lock().await = updater.installed_info().await;
+                self.emit_state(app, &operation).await;
+            }
+        }
+        Ok(versions)
     }
 
     pub async fn check_for_update(&self, app: &AppHandle) -> Result<RuntimeInfo, String> {
@@ -420,7 +454,12 @@ impl App {
         Ok(self.snapshot_with(&operation).await.runtime)
     }
 
-    pub async fn install(self: &Arc<Self>, app: &AppHandle, on_launch: bool) -> Result<(), String> {
+    pub async fn install(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        on_launch: bool,
+        version: Option<String>,
+    ) -> Result<(), String> {
         let mut operation = self.operations.lock().await;
         if operation.install_cancel.is_some() {
             return Ok(());
@@ -447,17 +486,32 @@ impl App {
         let state = self.clone();
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            if state.run_install(&app, &source, cancelled).await && resume_startup {
+            if state
+                .run_install(&app, &source, version, cancelled)
+                .await
+                && resume_startup
+            {
                 state.connect_on_startup(&app, generation, true).await;
             }
         });
         Ok(())
     }
 
+    pub async fn cancel_install(&self) -> Result<(), String> {
+        match self.operations.lock().await.install_cancel.take() {
+            Some(cancel) => {
+                let _ = cancel.send(());
+                Ok(())
+            }
+            None => Err("当前没有正在进行的 frpc 下载".into()),
+        }
+    }
+
     async fn run_install(
         &self,
         app: &AppHandle,
         source: &str,
+        version: Option<String>,
         cancelled: oneshot::Receiver<()>,
     ) -> bool {
         self.logs.add_with_level("info", "开始下载安装并校验 frpc");
@@ -465,21 +519,44 @@ impl App {
         let install = async {
             let mut updater = self.updater.lock().await;
             updater.set_source(source);
-            let result = updater
-                .install_latest(|progress| {
-                    if progress.active {
-                        let _ = app.emit("update:progress", progress);
-                    } else if let Ok(mut terminal) = terminal_progress.lock() {
-                        *terminal = Some(progress);
-                    }
-                })
-                .await;
+            let report = |progress: DownloadProgress| {
+                if progress.active {
+                    let _ = app.emit("update:progress", progress);
+                } else if let Ok(mut terminal) = terminal_progress.lock() {
+                    *terminal = Some(progress);
+                }
+            };
+            let result = match &version {
+                Some(version) => updater.install_version(version, report).await,
+                None => updater.install_latest(report).await,
+            };
             let info = updater.installed_info().await;
             (result, info)
         };
         let (result, info) = tokio::select! {
             biased;
-            _ = cancelled => return false,
+            _ = cancelled => {
+                let mut operation = self.operations.lock().await;
+                operation.install_cancel = None;
+                if operation.closing {
+                    return false;
+                }
+                self.logs.add_with_level("info", "frpc 下载安装已取消");
+                self.emit_state(app, &operation).await;
+                drop(operation);
+                let _ = app.emit(
+                    "update:progress",
+                    DownloadProgress {
+                        active: false,
+                        stage: "cancelled".into(),
+                        percent: 0,
+                        downloaded: 0,
+                        total: 0,
+                        error: String::new(),
+                    },
+                );
+                return false;
+            }
             outcome = install => outcome,
         };
 
@@ -523,7 +600,7 @@ impl App {
                 let (cancel, cancelled) = oneshot::channel();
                 operation.install_cancel = Some(cancel);
                 drop(operation);
-                self.run_install(app, &settings.frpc_source, cancelled)
+                self.run_install(app, &settings.frpc_source, None, cancelled)
                     .await
             } else {
                 installed

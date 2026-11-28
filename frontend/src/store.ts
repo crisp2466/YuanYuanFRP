@@ -173,7 +173,40 @@ function mergeLogs(current: api.LogEntry[], batch: api.LogEntry[]) {
   return [...byId.values()].sort((a, b) => a.id - b.id).slice(-maxLogs);
 }
 
-function appendLogs(batch: api.LogEntry[]) {
+const failureNoticeTimes = new Map<string, number>();
+const frpcErrorNoticeTimes = new Map<string, number>();
+
+function shouldNotify(map: Map<string, number>, key: string, window: number) {
+  const now = Date.now();
+  const last = map.get(key);
+  if (last !== undefined && now - last < window) return false;
+  map.set(key, now);
+  if (map.size > 200) {
+    for (const [entryKey, at] of map) if (now - at >= window) map.delete(entryKey);
+  }
+  return true;
+}
+
+/** Surfaces frpc failures that otherwise only appear in the log page. */
+function notifyProcessFailure(failure: api.ProcessFailure) {
+  if (!shouldNotify(failureNoticeTimes, failure.profileId, 30_000)) return;
+  if (failure.status === "error") message.error(failure.message, { duration: 8000 });
+  else message.warning(failure.message, { duration: 8000 });
+}
+
+function notifyFrpcErrors(batch: api.LogEntry[]) {
+  const latest = new Map<string, api.LogEntry>();
+  for (const entry of batch) {
+    if (entry.level === "error" && entry.source === "frpc") latest.set(entry.profileId, entry);
+  }
+  for (const entry of latest.values()) {
+    if (!shouldNotify(frpcErrorNoticeTimes, entry.profileId, 15_000)) continue;
+    message.error(entry.message, { duration: 8000 });
+  }
+}
+
+function appendLogs(batch: api.LogEntry[], live = false) {
+  if (live) notifyFrpcErrors(batch);
   if (state.logsPaused) {
     const visibleIds = new Set(state.logs.map((entry) => entry.id));
     state.pendingLogs = mergeLogs(state.pendingLogs, batch.filter((entry) => !visibleIds.has(entry.id)));
@@ -206,7 +239,8 @@ async function init() {
       stateEventVersion++;
       applyAppState(next);
     }),
-    api.onLogsBatch(appendLogs),
+    api.onLogsBatch((batch) => appendLogs(batch, true)),
+    api.onProcessFailed(notifyProcessFailure),
     api.onUpdateProgress((progress) => {
       state.download = progress;
     }),
@@ -482,10 +516,24 @@ async function openAppUpdateReleases() {
   }
 }
 
-async function installUpdate(onLaunch = false) {
+async function installUpdate(onLaunch = false, version?: string) {
   // The download runs in the background; progress arrives via onUpdateProgress.
   await act(async () => {
-    await api.installUpdate(onLaunch);
+    await api.installUpdate(onLaunch, version);
+  });
+}
+
+async function loadFrpcVersions(): Promise<string[]> {
+  let versions: string[] = [];
+  await act(async () => {
+    versions = await api.listFrpcVersions();
+  });
+  return versions;
+}
+
+async function cancelUpdate() {
+  await act(async () => {
+    await api.cancelUpdate();
   });
 }
 
@@ -565,6 +613,8 @@ export function useStore() {
     checkAppUpdateOnLaunch,
     openAppUpdateReleases,
     installUpdate,
+    loadFrpcVersions,
+    cancelUpdate,
     copyAccessAddress,
     openConfigFile,
   };

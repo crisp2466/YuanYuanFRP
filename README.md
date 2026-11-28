@@ -113,7 +113,7 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 │   │   ├── commands.rs        # 暴露给前端的 Tauri 命令
 │   │   ├── app.rs             # 共享状态（store / runner / updater / logs）
 │   │   ├── types.rs           # 数据模型（camelCase over the bridge）
-│   │   ├── store.rs           # 配置持久化（%APPDATA%\cn.yuanyuan.frp）
+│   │   ├── store.rs           # 配置持久化（%APPDATA%\YuanYuanFRP）
 │   │   ├── runner.rs          # frpc 进程生命周期
 │   │   ├── loghub.rs          # 日志环形缓冲 + 批量推送
 │   │   ├── update.rs          # frpc 下载/校验/解压（多镜像回退）
@@ -134,11 +134,11 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 
 | 路径 | 内容 |
 |---|---|
-| `%APPDATA%\cn.yuanyuan.frp\profiles.json` | 所有配置组 |
-| `%APPDATA%\cn.yuanyuan.frp\settings.json` | 应用设置 |
-| `%APPDATA%\cn.yuanyuan.frp\active.json` | 当前激活的配置 |
-| `%APPDATA%\cn.yuanyuan.frp\toml\<id>.toml` | 运行时生成的 frpc 配置 |
-| `%APPDATA%\cn.yuanyuan.frp\bin\frpc.exe` | 托管的 frpc 二进制（固定位置，两种安装模式共用） |
+| `%APPDATA%\YuanYuanFRP\profiles.json` | 所有配置组 |
+| `%APPDATA%\YuanYuanFRP\settings.json` | 应用设置 |
+| `%APPDATA%\YuanYuanFRP\active.json` | 当前激活的配置 |
+| `%APPDATA%\YuanYuanFRP\toml\<id>.toml` | 运行时生成的 frpc 配置 |
+| `%APPDATA%\YuanYuanFRP\bin\frpc.exe` | 托管的 frpc 二进制（固定位置，两种安装模式共用） |
 
 ---
 
@@ -154,8 +154,8 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 - ✅ 创建桌面快捷方式
 - ✅ 创建开始菜单项
 - ✅ 卸载时勾选「删除应用程序数据」可清除当前用户的配置与 frpc 缓存（旧版数据会自动迁移到新目录）
-- 💡 frpc 统一放在 `%APPDATA%\cn.yuanyuan.frp\bin`，两种安装模式共用，重装/切换模式不用重新下载
-- ⚠️ Windows 安全中心排除项：安装后会尝试把**安装目录**和 `%APPDATA%\cn.yuanyuan.frp\bin` 一起加入。全机安装已提权会直接添加；用户安装会单独请求一次 UAC，取消不影响安装和使用。如果系统使用第三方杀毒软件（Windows Defender 已关闭），排除项会添加失败并被忽略，需要在该杀软里手动加白
+- 💡 frpc 统一放在 `%APPDATA%\YuanYuanFRP\bin`，两种安装模式共用，重装/切换模式不用重新下载（旧版 `%APPDATA%\cn.yuanyuan.frp` 会自动迁移）
+- ⚠️ Windows 安全中心排除项：安装后会尝试把**安装目录**和 `%APPDATA%\YuanYuanFRP\bin` 一起加入。全机安装已提权会直接添加；用户安装会单独请求一次 UAC，取消不影响安装和使用。如果系统使用第三方杀毒软件（Windows Defender 已关闭），排除项会添加失败并被忽略，需要在该杀软里手动加白
 
 ---
 

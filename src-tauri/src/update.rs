@@ -8,15 +8,29 @@ use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use crate::types::{DownloadProgress, RuntimeInfo, FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB};
+use crate::types::{
+    DownloadProgress, RuntimeInfo, FRPC_SOURCE_GHFAST, FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB,
+};
 
 const REPO_API: &str = "https://api.github.com/repos/fatedier/frp/releases/latest";
+const RELEASES_API: &str = "https://api.github.com/repos/fatedier/frp/releases?per_page=15";
 const APP_RELEASE_API: &str = "https://api.github.com/repos/paeardog/YuanYuanFRP/releases/latest";
 pub const APP_RELEASES_PAGE: &str = "https://github.com/paeardog/YuanYuanFRP/releases";
 const RELEASE_DOWNLOADS: &str = "https://github.com/fatedier/frp/releases/download";
 const CHECKSUM_FILE: &str = "frp_sha256_checksums.txt";
 const GHPROXY_PREFIXES: [&str; 2] = ["https://gh-proxy.com/", "https://ghproxy.net/"];
+const GHFAST_PREFIXES: [&str; 1] = ["https://ghfast.top/"];
+
+/// Mirror prefixes tried in order for a download source; GitHub is always the final fallback.
+fn mirror_prefixes(source: &str) -> &'static [&'static str] {
+    match source {
+        FRPC_SOURCE_GHFAST => &GHFAST_PREFIXES,
+        FRPC_SOURCE_GHPROXY => &GHPROXY_PREFIXES,
+        _ => &[],
+    }
+}
 const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
+const LIST_TIMEOUT: Duration = Duration::from_secs(45);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 
@@ -171,6 +185,7 @@ impl Updater {
     pub fn set_source(&mut self, source: &str) {
         self.source = match source {
             FRPC_SOURCE_GITHUB => FRPC_SOURCE_GITHUB.into(),
+            FRPC_SOURCE_GHFAST => FRPC_SOURCE_GHFAST.into(),
             _ => FRPC_SOURCE_GHPROXY.into(),
         };
     }
@@ -219,25 +234,36 @@ impl Updater {
         F: Fn(DownloadProgress) + Send + Sync,
     {
         progress(active_progress("downloading", 0, 0));
-        let result = self.install(&progress).await;
-        progress(match &result {
-            Ok(()) => DownloadProgress {
-                stage: "done".into(),
-                percent: 100,
-                ..Default::default()
-            },
-            Err(error) => DownloadProgress {
-                stage: "error".into(),
-                error: error.clone(),
-                ..Default::default()
-            },
-        });
+        let result = self.install_inner(None, &progress).await;
+        progress(terminal_progress(&result));
         result
     }
 
-    async fn install(&mut self, progress: &impl Fn(DownloadProgress)) -> Result<(), String> {
+    /// Same guarantees as [`Self::install_latest`], for a user-pinned release.
+    pub async fn install_version<F>(&mut self, version: &str, progress: F) -> Result<(), String>
+    where
+        F: Fn(DownloadProgress) + Send + Sync,
+    {
+        progress(active_progress("downloading", 0, 0));
+        let result = self.install_inner(Some(version), &progress).await;
+        progress(terminal_progress(&result));
+        result
+    }
+
+    async fn install_inner(
+        &mut self,
+        version: Option<&str>,
+        progress: &impl Fn(DownloadProgress),
+    ) -> Result<(), String> {
         let client = http_client()?;
-        let release = fetch_release(&client).await?;
+        let release = match version {
+            Some(version) => fetch_releases(&client)
+                .await?
+                .into_iter()
+                .find(|release| release.version() == version)
+                .ok_or_else(|| format!("未找到 frpc 官方版本：{version}"))?,
+            None => fetch_release(&client).await?,
+        };
         self.latest = release.version().into();
         let name = archive_name(release.version())?;
         let asset = release
@@ -279,14 +305,10 @@ impl Updater {
         expected_digest: &[u8; 32],
         progress: &impl Fn(DownloadProgress),
     ) -> Result<(), String> {
-        let mut sources = Vec::new();
-        if self.source == FRPC_SOURCE_GHPROXY {
-            sources.extend(
-                GHPROXY_PREFIXES
-                    .iter()
-                    .map(|prefix| (*prefix, format!("{prefix}{original}"))),
-            );
-        }
+        let mut sources: Vec<(&str, String)> = mirror_prefixes(&self.source)
+            .iter()
+            .map(|prefix| (*prefix, format!("{prefix}{original}")))
+            .collect();
         sources.push(("GitHub", original.to_string()));
 
         let mut errors = Vec::new();
@@ -365,6 +387,53 @@ async fn fetch_release(client: &reqwest::Client) -> Result<Release, String> {
         return Err("frpc 官方发行标签没有有效的版本号".into());
     }
     Ok(release)
+}
+
+async fn fetch_releases(client: &reqwest::Client) -> Result<Vec<Release>, String> {
+    let response = client
+        .get(RELEASES_API)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(LIST_TIMEOUT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| format!("检查 frpc 官方版本列表失败：{}", request_error(e)))?;
+    let releases: Vec<Release> = response
+        .json()
+        .await
+        .map_err(|e| format!("解析 frpc 发行列表失败：{}", request_error(e)))?;
+    let releases = releases
+        .into_iter()
+        .filter(|release| version_parts(release.version()).is_some())
+        .collect::<Vec<_>>();
+    if releases.is_empty() {
+        return Err("frpc 官方发行列表为空".into());
+    }
+    Ok(releases)
+}
+
+pub async fn list_versions() -> Result<Vec<String>, String> {
+    let client = http_client()?;
+    Ok(fetch_releases(&client)
+        .await?
+        .into_iter()
+        .map(|release| release.version().into())
+        .collect())
+}
+
+fn terminal_progress(result: &Result<(), String>) -> DownloadProgress {
+    match result {
+        Ok(()) => DownloadProgress {
+            stage: "done".into(),
+            percent: 100,
+            ..Default::default()
+        },
+        Err(error) => DownloadProgress {
+            stage: "error".into(),
+            error: error.clone(),
+            ..Default::default()
+        },
+    }
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
@@ -610,6 +679,16 @@ fn version_parts(input: &str) -> Option<[u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_sources_map_to_their_mirror_prefixes() {
+        assert_eq!(mirror_prefixes(FRPC_SOURCE_GHFAST), ["https://ghfast.top/"]);
+        assert_eq!(
+            mirror_prefixes(FRPC_SOURCE_GHPROXY),
+            ["https://gh-proxy.com/", "https://ghproxy.net/"]
+        );
+        assert!(mirror_prefixes(FRPC_SOURCE_GITHUB).is_empty());
+    }
 
     #[test]
     fn migration_prefers_the_newer_layout_and_preserves_existing_installations() {

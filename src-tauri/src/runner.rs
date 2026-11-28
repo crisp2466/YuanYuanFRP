@@ -38,6 +38,13 @@ impl RunnerSnapshot {
     }
 }
 
+/// A confirmed exit that the UI should report, including the frpc output that
+/// explains why the process stopped.
+pub struct ProcessExit {
+    pub status: String,
+    pub message: String,
+}
+
 struct Inner {
     child: Option<Child>,
     #[cfg(windows)]
@@ -45,6 +52,7 @@ struct Inner {
     snapshot: RunnerSnapshot,
     exit_check_failed: bool,
     source: LogSource,
+    started_log_id: i64,
 }
 
 impl Inner {
@@ -57,6 +65,7 @@ impl Inner {
         self.snapshot = RunnerSnapshot::idle(status);
         self.exit_check_failed = false;
         self.source = LogSource::default();
+        self.started_log_id = 0;
     }
 }
 
@@ -75,6 +84,7 @@ impl Runner {
                 snapshot: RunnerSnapshot::idle(STATUS_STOPPED),
                 exit_check_failed: false,
                 source: LogSource::default(),
+                started_log_id: 0,
             }),
             logs,
         }
@@ -169,6 +179,7 @@ impl Runner {
         }
         inner.snapshot = snapshot;
         inner.source = source.clone();
+        inner.started_log_id = self.logs.last_id();
         self.logs.add_profile_line(
             "info",
             &format!("frpc 进程已启动（PID {pid}）"),
@@ -210,22 +221,22 @@ impl Runner {
         Ok(())
     }
 
-    /// Returns true once when a spontaneous exit is confirmed.
-    pub async fn check_exit(&self) -> bool {
+    /// Returns the confirmed spontaneous exit once, with the reason frpc printed.
+    pub async fn check_exit(&self) -> Option<ProcessExit> {
         let mut inner = self.inner.lock().await;
-        self.poll_exit(&mut inner).unwrap_or(false)
+        self.poll_exit(&mut inner).unwrap_or(None)
     }
 
-    fn poll_exit(&self, inner: &mut Inner) -> Result<bool, String> {
+    fn poll_exit(&self, inner: &mut Inner) -> Result<Option<ProcessExit>, String> {
         let Some(child) = inner.child.as_mut() else {
-            return Ok(false);
+            return Ok(None);
         };
         let pid = inner.snapshot.pid;
         let status = match child.try_wait() {
             Ok(Some(status)) => status,
             Ok(None) => {
                 inner.exit_check_failed = false;
-                return Ok(false);
+                return Ok(None);
             }
             Err(error) => {
                 let message = format!("无法查询 frpc 进程状态（PID {pid}）：{error}");
@@ -237,20 +248,45 @@ impl Runner {
             }
         };
 
-        let (state, level) = if status.success() {
-            (STATUS_STOPPED, "warning")
+        let (state, level, label) = if status.success() {
+            (STATUS_STOPPED, "warning", "frpc 进程已自行退出")
         } else {
-            (STATUS_ERROR, "error")
+            (STATUS_ERROR, "error", "frpc 启动失败或异常退出")
         };
         let source = inner.source.clone();
+        // frpc 0.5x prints its fatal reason without a level marker, so the last
+        // output line is the most useful explanation for the exit.
+        let reason = self
+            .logs
+            .last_frpc_line(
+                &source.profile_id,
+                &source.profile_name,
+                inner.started_log_id,
+            )
+            .map(|line| truncate(line.trim(), 300))
+            .filter(|line| !line.is_empty());
+        let message = match reason {
+            Some(reason) => format!("{label}（PID {pid}，{status}）：{reason}"),
+            None => format!("{label}（PID {pid}，{status}）"),
+        };
         inner.clear_child(state);
-        self.logs.add_profile_line(
-            level,
-            &format!("frpc 进程自行退出（PID {pid}，{status}）"),
-            &source,
-        );
-        Ok(true)
+        self.logs.add_profile_line(level, &message, &source);
+        Ok(Some(ProcessExit {
+            status: state.into(),
+            message,
+        }))
     }
+}
+
+fn truncate(line: &str, max_bytes: usize) -> String {
+    if line.len() <= max_bytes {
+        return line.to_string();
+    }
+    let mut end = max_bytes;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &line[..end])
 }
 
 async fn terminate_child(child: &mut Child, pid: i32) -> Result<(), String> {
@@ -487,27 +523,44 @@ mod tests {
             id: "profile_1".into(),
             ..Default::default()
         };
-        let binary = dir.script("exit 7");
+        let binary = dir.script("echo \"login failed\" >&2\nexit 7");
         let logs = Arc::new(LogHub::new(10));
         let runner = Runner::new(logs.clone());
         runner.start(&profile, &dir.0, &binary).await.unwrap();
 
+        // Let the output reader store frpc's last line before the monitor
+        // collects the exit reason, as it does on a real failure.
         tokio::time::timeout(Duration::from_secs(2), async {
-            while !runner.check_exit().await {
+            while logs.history().len() < 2 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .unwrap();
+        let exit = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(exit) = runner.check_exit().await {
+                    break exit;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(exit.status, STATUS_ERROR);
+        assert!(exit.message.contains("exit status: 7"));
+        assert!(exit.message.contains("login failed"));
+
         let failed = runner.snapshot().await;
         assert!(!failed.has_child);
         assert_eq!(failed.status, STATUS_ERROR);
         assert_eq!(failed.pid, 0);
-        assert!(!runner.check_exit().await);
+        assert!(runner.check_exit().await.is_none());
         let entries = logs.history();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[1].level, "error");
-        assert!(entries[1].message.contains("exit status: 7"));
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[2].level, "error");
+        assert!(entries[2].message.contains("login failed"));
+        assert!(entries[2].message.contains("exit status: 7"));
     }
 
     #[cfg(unix)]

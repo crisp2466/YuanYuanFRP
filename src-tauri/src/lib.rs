@@ -32,9 +32,12 @@ fn app_icon() -> tauri::image::Image<'static> {
         .expect("embedded app icon must be a valid PNG")
 }
 
+const DATA_DIR_NAME: &str = "YuanYuanFRP";
+const PREVIOUS_DATA_DIR_NAME: &str = "cn.yuanyuan.frp";
+
 fn config_dir(target: PathBuf) -> (PathBuf, Option<String>) {
-    let legacy = target.with_file_name("YuanYuanFRP");
-    if target.exists() || !legacy.is_dir() {
+    let legacy = target.with_file_name(PREVIOUS_DATA_DIR_NAME);
+    if !legacy.is_dir() {
         return (target, None);
     }
 
@@ -48,6 +51,11 @@ fn config_dir(target: PathBuf) -> (PathBuf, Option<String>) {
 }
 
 fn migrate_config(legacy: &Path, target: &Path) -> std::io::Result<()> {
+    // Both folders can exist (ancient YuanYuanFRP leftovers plus the folder
+    // used until this build); overlay the newer data on top of the old one.
+    if target.is_dir() {
+        return copy_config(legacy, target);
+    }
     // A rename keeps the whole directory together. If we have to copy, publish
     // the replacement directory only after every file has been copied.
     if std::fs::rename(legacy, target).is_ok() {
@@ -68,7 +76,7 @@ fn copy_config(from: &Path, to: &Path) -> std::io::Result<()> {
         let kind = entry.file_type()?;
         let destination = to.join(entry.file_name());
         if kind.is_dir() {
-            std::fs::create_dir(&destination)?;
+            std::fs::create_dir_all(&destination)?;
             copy_config(&entry.path(), &destination)?;
         } else if kind.is_file() {
             std::fs::copy(entry.path(), destination)?;
@@ -112,7 +120,9 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            let (config_dir, migration_warning) = config_dir(app.path().app_config_dir()?);
+            let (config_dir, migration_warning) = config_dir(
+                app.path().app_config_dir()?.with_file_name(DATA_DIR_NAME),
+            );
             let exe = std::env::current_exe()?;
             let app_dir = exe.parent().ok_or("找不到应用安装目录")?;
             let state = Arc::new(App::new(config_dir, app_dir));
@@ -179,6 +189,8 @@ pub fn run() {
             commands::check_app_update,
             commands::open_app_releases,
             commands::install_update,
+            commands::list_frpc_versions,
+            commands::cancel_update,
             commands::hide_window,
             commands::show_window,
             commands::quit,
