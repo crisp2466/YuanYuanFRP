@@ -12,7 +12,6 @@ const { state, hasRunningProcesses } = store;
 
 const form = ref<api.Settings | null>(null);
 const appVersion = ref("");
-const appRelease = ref<api.AppReleaseCheck | null>(null);
 const checkingAppUpdate = ref(false);
 const appUpdateIssue = ref<"check" | "open">();
 const canConfigureLogin = !api.isTauriApp() || navigator.userAgent.includes("Windows");
@@ -30,8 +29,16 @@ onMounted(async () => {
 // 若每次都重置 form 会清掉用户尚未保存的其他改动。
 watch(
   () => state.appState?.settings,
-  (settings) => {
-    if (settings && !form.value) form.value = JSON.parse(JSON.stringify(settings));
+  (settings, previous) => {
+    if (!settings) return;
+    if (!form.value) {
+      form.value = { ...settings };
+      return;
+    }
+    for (const key of ["autoInstallFrpc", "autoCheckAppUpdates"] as const) {
+      if (form.value[key] === previous?.[key]) form.value[key] = settings[key];
+    }
+    form.value.autoUpdate = settings.autoUpdate;
   },
   { immediate: true },
 );
@@ -58,6 +65,7 @@ const sourceOptions = computed(() => [
   { label: t("settings.source.ghproxy"), value: "ghproxy" },
   { label: t("settings.source.github"), value: "github" },
 ]);
+const runtime = computed(() => state.appState?.runtime);
 
 const downloadStageLabel = computed(() => {
   const d = state.download;
@@ -75,19 +83,19 @@ function save() {
 const appUpdateMessage = computed(() => {
   if (appUpdateIssue.value === "check") return t("settings.appUpdateFailed");
   if (appUpdateIssue.value === "open") return t("settings.appReleasePageFailed");
-  if (!appRelease.value) return "";
-  if (!appRelease.value.latestVersion) return t("settings.noAppRelease");
-  if (!appRelease.value.updateAvailable) return t("settings.noAppUpdate");
-  return t("settings.appUpdateAvailable").replace("{version}", appRelease.value.latestVersion);
+  const release = state.appRelease;
+  if (checkingAppUpdate.value || !release) return "";
+  if (!release.latestVersion) return t("settings.noAppRelease");
+  if (!release.updateAvailable) return t("settings.noAppUpdate");
+  return t("settings.appUpdateAvailable").replace("{version}", release.latestVersion);
 });
 
 async function checkAppUpdate() {
   if (checkingAppUpdate.value) return;
   checkingAppUpdate.value = true;
-  appRelease.value = null;
   appUpdateIssue.value = undefined;
   try {
-    appRelease.value = await api.checkAppUpdate();
+    await store.checkAppUpdate();
   } catch {
     appUpdateIssue.value = "check";
   } finally {
@@ -179,7 +187,11 @@ async function openAppReleases() {
               <div class="settings-row-label">{{ t("settings.autoUpdate") }}</div>
               <div class="settings-row-desc">{{ t("settings.autoUpdateDesc") }}</div>
             </div>
-            <n-switch v-model:value="form.autoUpdate" :aria-label="t('settings.autoUpdate')" />
+            <n-switch
+              :value="form.autoInstallFrpc === true"
+              :aria-label="t('settings.autoUpdate')"
+              @update:value="form.autoInstallFrpc = $event"
+            />
           </div>
           <div class="settings-row">
             <div>
@@ -196,7 +208,7 @@ async function openAppReleases() {
             </div>
           </div>
           <div class="settings-row settings-row--actions">
-            <div style="display: flex; gap: 8px">
+            <div class="frpc-update-actions">
               <n-button size="small" :loading="state.busy" @click="store.checkForUpdate">
                 <template #icon><RefreshCw :size="14" /></template>
                 {{ t("settings.checkUpdate") }}
@@ -205,11 +217,11 @@ async function openAppReleases() {
                 size="small"
                 type="primary"
                 :loading="state.busy"
-                :disabled="!state.appState?.runtime.updateAvailable || state.download?.active || hasRunningProcesses"
-                @click="store.installUpdate"
+                :disabled="!runtime?.probed || (runtime.installed && !runtime.updateAvailable) || state.download?.active || hasRunningProcesses"
+                @click="store.installUpdate()"
               >
                 <template #icon><Download :size="14" /></template>
-                {{ t("settings.installUpdate") }}
+                {{ t(runtime?.installed ? "settings.installUpdate" : "dashboard.installNow") }}
               </n-button>
             </div>
           </div>
@@ -253,10 +265,21 @@ async function openAppReleases() {
           </n-button>
         </div>
       </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-label">{{ t("settings.autoCheckAppUpdates") }}</div>
+          <div class="settings-row-desc">{{ t("settings.autoCheckAppUpdatesDesc") }}</div>
+        </div>
+        <n-switch
+          :value="form.autoCheckAppUpdates === true"
+          :aria-label="t('settings.autoCheckAppUpdates')"
+          @update:value="form.autoCheckAppUpdates = $event"
+        />
+      </div>
       <div class="settings-row app-update-row">
         <span class="settings-row-desc" role="status">{{ appUpdateMessage }}</span>
         <div class="about-actions">
-          <n-button v-if="appRelease?.latestVersion" size="small" @click="openAppReleases">
+          <n-button v-if="state.appRelease?.latestVersion" size="small" @click="openAppReleases">
             {{ t("settings.viewAppReleases") }}
           </n-button>
           <n-button size="small" :loading="checkingAppUpdate" @click="checkAppUpdate">
@@ -270,6 +293,12 @@ async function openAppReleases() {
 </template>
 
 <style scoped>
+.frpc-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .app-update-row {
   margin-top: 12px;
   gap: 12px;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
-import { NButton, NConfigProvider, NMessageProvider, darkTheme, type GlobalThemeOverrides } from "naive-ui";
+import { computed, onMounted, ref, watch } from "vue";
+import { NButton, NConfigProvider, NMessageProvider, NModal, darkTheme, type GlobalThemeOverrides } from "naive-ui";
 import { FileCode } from "lucide-vue-next";
 import TitleBar from "./components/TitleBar.vue";
 import Sidebar from "./components/Sidebar.vue";
@@ -24,6 +24,56 @@ const pageKey = computed(() => state.view === "profile" ? `profile:${activeProfi
 onMounted(() => {
   store.init();
 });
+
+type UpdatePreference = "autoInstallFrpc" | "autoCheckAppUpdates";
+const startupConsent = ref<UpdatePreference>();
+const startupConsentOpen = ref(false);
+const savingStartupConsent = ref(false);
+const pendingStartupConsents: UpdatePreference[] = [];
+let startupHandled = false;
+
+function showNextStartupConsent() {
+  if (startupConsentOpen.value) return;
+  startupConsent.value = pendingStartupConsents.shift();
+  startupConsentOpen.value = startupConsent.value !== undefined;
+}
+
+watch(() => state.loaded && state.legalAccepted && state.appState?.runtime.probed, (ready) => {
+  const snapshot = state.appState;
+  if (!ready || !snapshot || startupHandled || !isTauriApp()) return;
+  startupHandled = true;
+  const { settings, runtime } = snapshot;
+  if (!runtime.installed && settings.autoInstallFrpc === null) {
+    pendingStartupConsents.push("autoInstallFrpc");
+  }
+  if (settings.autoCheckAppUpdates === null) {
+    pendingStartupConsents.push("autoCheckAppUpdates");
+  } else if (settings.autoCheckAppUpdates) {
+    void store.checkAppUpdateOnLaunch();
+  }
+  showNextStartupConsent();
+});
+
+const canShowUpdateDialogs = computed(() => !state.legalOpen && !state.profileModalOpen && !state.proxyModalOpen);
+const showAppUpdate = computed(() => Boolean(state.appUpdateVersion)
+  && canShowUpdateDialogs.value && !startupConsent.value);
+const askingAboutFrpc = computed(() => startupConsent.value === "autoInstallFrpc");
+const startupConsentTitle = computed(() => t(askingAboutFrpc.value ? "frpcConsent.title" : "appUpdate.checkTitle"));
+
+async function respondToStartupConsent(allowed: boolean) {
+  const preference = startupConsent.value;
+  const settings = state.appState?.settings;
+  if (!preference || !settings || !startupConsentOpen.value || state.busy || savingStartupConsent.value) return false;
+  savingStartupConsent.value = true;
+  await store.updateSettings({ ...settings, [preference]: allowed });
+  savingStartupConsent.value = false;
+  startupConsentOpen.value = false;
+  if (allowed && state.appState?.settings[preference] === true) {
+    if (preference === "autoInstallFrpc") void store.installUpdate(true);
+    else void store.checkAppUpdateOnLaunch();
+  }
+  return false;
+}
 
 const isDark = computed(() => state.resolvedTheme === "dark");
 
@@ -113,6 +163,44 @@ const showPageTitle = computed(() => state.loaded && (state.view !== "profile" |
         @close="store.closeLegal"
         @agree="store.acceptLegal"
         @decline="store.declineLegal"
+      />
+      <n-modal
+        :show="canShowUpdateDialogs && startupConsentOpen"
+        preset="dialog"
+        class="startup-consent-dialog"
+        :show-icon="false"
+        :closable="false"
+        :mask-closable="false"
+        :close-on-esc="!savingStartupConsent"
+        :loading="savingStartupConsent"
+        :positive-button-props="{ disabled: state.busy }"
+        :negative-button-props="{ disabled: state.busy }"
+        aria-modal="true"
+        :aria-label="startupConsentTitle"
+        :title="startupConsentTitle"
+        :content="t(askingAboutFrpc ? 'frpcConsent.description' : 'appUpdate.checkDescription')"
+        :positive-text="t(askingAboutFrpc ? 'frpcConsent.allow' : 'appUpdate.allow')"
+        :negative-text="t('appUpdate.manualOnly')"
+        @positive-click="() => respondToStartupConsent(true)"
+        @negative-click="() => respondToStartupConsent(false)"
+        @update:show="(show) => { if (!show) startupConsentOpen = false }"
+        @after-leave="showNextStartupConsent"
+      />
+      <n-modal
+        :show="showAppUpdate"
+        preset="dialog"
+        class="app-update-dialog"
+        :show-icon="false"
+        :closable="false"
+        :mask-closable="false"
+        aria-modal="true"
+        :aria-label="t('appUpdate.title')"
+        :title="t('appUpdate.title')"
+        :content="t('settings.appUpdateAvailable').replace('{version}', state.appUpdateVersion)"
+        :positive-text="t('settings.viewAppReleases')"
+        :negative-text="t('appUpdate.later')"
+        @positive-click="store.openAppUpdateReleases"
+        @update:show="(show) => { if (!show) state.appUpdateVersion = '' }"
       />
     </n-message-provider>
   </n-config-provider>
