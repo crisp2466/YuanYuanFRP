@@ -16,6 +16,8 @@ export default defineConfig({
   plugins: [vue()],
   build: {
     target: "chrome105",
+    // Keep CSS prefixes used by Tauri's WebKit builds.
+    cssTarget: ["chrome105", "safari16.4"],
     sourcemap: false,
   },
 });

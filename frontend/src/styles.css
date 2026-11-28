@@ -8,7 +8,8 @@
   --yy-text: #eef0ea;
   --yy-text-muted: #b3bbb1;
   --yy-text-dim: #a0aa9f;
-  --yy-primary: #a4cdb4;
+  --yy-primary-rgb: 164 205 180;
+  --yy-primary: rgb(var(--yy-primary-rgb));
   --yy-selection: #2e4034;
   --yy-hover: #2a312b;
   --yy-success: #99c4a8;
@@ -33,7 +34,7 @@
   --yy-text: #222822;
   --yy-text-muted: #545f55;
   --yy-text-dim: #606b61;
-  --yy-primary: #275f48;
+  --yy-primary-rgb: 39 95 72;
   --yy-selection: #e0e9e0;
   --yy-hover: #e7e9e2;
   --yy-success: #286248;
@@ -60,6 +61,29 @@ body {
   font: 14px/1.45 var(--yy-font);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+}
+
+::selection {
+  color: var(--yy-bg-sunken);
+  /* WebKit adjusts opaque selection colors before painting. */
+  background-color: rgb(var(--yy-primary-rgb) / 90%);
+}
+
+@media (forced-colors: active) {
+  ::selection {
+    color: HighlightText;
+    background-color: Highlight;
+  }
+}
+
+button,
+select,
+[role="checkbox"],
+[role="switch"],
+.sidebar-section-header,
+.table-head {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 button {
