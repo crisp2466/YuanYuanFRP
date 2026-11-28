@@ -256,6 +256,7 @@ function openProfileNew() {
     name: "",
     serverAddr: "",
     serverPort: 7000,
+    publicHost: "",
     token: "",
     proxies: [],
     createdAt: "",
@@ -432,6 +433,34 @@ async function openConfigFile(reveal = false) {
   }
 }
 
+async function copyAccessAddress(address: string) {
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(address);
+      message.success(t("tunnels.addressCopied"));
+      return;
+    } catch {
+      // Some desktop WebViews do not grant the Clipboard API on their origin.
+    }
+  }
+  const previous = document.activeElement;
+  const input = document.createElement("textarea");
+  input.value = address;
+  input.readOnly = true;
+  input.style.cssText = "position: fixed; opacity: 0; width: 1px; height: 1px;";
+  document.body.append(input);
+  try {
+    input.select();
+    if (!document.execCommand("copy")) throw new Error("Copy was denied");
+    message.success(t("tunnels.addressCopied"));
+  } catch {
+    message.error(t("tunnels.copyFailed"));
+  } finally {
+    input.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+  }
+}
+
 export function useStore() {
   return {
     state,
@@ -464,6 +493,7 @@ export function useStore() {
     updateSettings,
     checkForUpdate,
     installUpdate,
+    copyAccessAddress,
     openConfigFile,
   };
 }

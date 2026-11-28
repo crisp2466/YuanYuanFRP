@@ -11,13 +11,17 @@ const emit = defineEmits<{ save: [profile: Profile]; close: [] }>();
 const form = ref<(Omit<Profile, "serverPort"> & { serverPort: string }) | null>(null);
 const { issues, formError, submitting, onInput, reset, validateForSave } = useProfileValidation(
   () => form.value ? { ...form.value, serverPort: wirePort(form.value.serverPort) } : null,
-  (field) => ["name", "serverAddr", "serverPort"].includes(field) ? field : undefined,
+  (field) => ["name", "serverAddr", "serverPort", "publicHost"].includes(field) ? field : undefined,
 );
 
 watch(
   () => [props.open, props.profile] as const,
   ([open, profile]) => {
-    form.value = open && profile ? { ...profile, serverPort: String(profile.serverPort) } : null;
+    form.value = open && profile ? {
+      ...profile,
+      serverPort: String(profile.serverPort),
+      publicHost: profile.publicHost ?? "",
+    } : null;
     reset();
   },
   { immediate: true },
@@ -58,6 +62,13 @@ async function onSave() {
           <n-input v-model:value="form.serverPort"
             :input-props="{ id: 'profile-server-port', inputmode: 'numeric', 'aria-invalid': !!issues.serverPort }"
             @update:value="onInput" />
+        </n-form-item>
+        <n-form-item :label="t('profiles.publicHost')" :label-props="{ for: 'profile-public-host' }"
+          :validation-status="issues.publicHost ? 'error' : undefined"
+          :feedback="t(issues.publicHost ? 'profiles.publicHostInvalid' : 'profiles.publicHostHint')">
+          <n-input v-model:value="form.publicHost"
+            :input-props="{ id: 'profile-public-host', 'aria-invalid': !!issues.publicHost }"
+            placeholder="access.example.com" @update:value="onInput" />
         </n-form-item>
         <n-form-item :label="t('common.token')" :label-props="{ for: 'profile-token' }">
           <n-input v-model:value="form.token" :input-props="{ id: 'profile-token' }"
