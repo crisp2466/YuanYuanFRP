@@ -147,20 +147,31 @@ button:disabled {
 .app-shell {
   --yy-sidebar-width: 218px;
   --yy-content-padding: 26px;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: var(--yy-sidebar-width) minmax(0, 1fr);
+  grid-template-rows: 53px minmax(0, 1fr);
+  grid-template-areas:
+    "sidebar titlebar"
+    "sidebar main";
   height: 100vh;
   height: 100dvh;
 }
 
-.layout {
-  display: grid;
-  grid-template-columns: var(--yy-sidebar-width) minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
+.app-shell--native-controls {
+  grid-template-areas:
+    "sidebar-titlebar titlebar"
+    "sidebar main";
+}
+
+.sidebar-titlebar {
+  grid-area: sidebar-titlebar;
+  background: var(--yy-sidebar);
+  border-inline-end: 1px solid var(--yy-border);
+  border-bottom: 1px solid var(--yy-border);
 }
 
 .sidebar {
+  grid-area: sidebar;
   display: flex;
   flex-direction: column;
   gap: 19px;
@@ -399,6 +410,7 @@ button:disabled {
 }
 
 .main {
+  grid-area: main;
   display: flex;
   flex-direction: column;
   min-width: 0;

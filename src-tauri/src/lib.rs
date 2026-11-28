@@ -84,6 +84,24 @@ fn copy_config(from: &Path, to: &Path) -> std::io::Result<()> {
 
 pub fn run() {
     let minimized = std::env::args_os().any(|arg| arg == "--minimized");
+    let mut context = tauri::generate_context!();
+    if cfg!(target_os = "macos") {
+        // Draw the app chrome beneath the native AppKit window buttons.
+        if let Some(window) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+        {
+            window.decorations = true;
+            window.title_bar_style = tauri::TitleBarStyle::Overlay;
+            window.hidden_title = true;
+            window.traffic_light_position =
+                Some(tauri::utils::config::LogicalPosition { x: 21.0, y: 20.0 });
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -166,7 +184,7 @@ pub fn run() {
             commands::quit,
             commands::open_config_file,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

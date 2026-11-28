@@ -5,9 +5,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { t } from "../i18n";
 import { isTauriApp } from "../api";
 
-defineProps<{ caption?: string }>();
+const props = defineProps<{ nativeControls: boolean }>();
 
-const win = isTauriApp() ? getCurrentWindow() : null;
+const win = isTauriApp() && !props.nativeControls ? getCurrentWindow() : null;
 const maximized = ref(false);
 let poll: ReturnType<typeof setInterval> | null = null;
 
@@ -62,9 +62,6 @@ onUnmounted(() => {
       <img class="titlebar-mark" src="/icon.png" alt="" draggable="false" data-tauri-drag-region />
       <span class="titlebar-title" data-tauri-drag-region>{{ t("app.name") }}</span>
     </div>
-    <div class="titlebar-caption" data-tauri-drag-region>
-      <span v-if="caption" data-tauri-drag-region>{{ caption }}</span>
-    </div>
     <div v-if="win" class="titlebar-controls">
       <button class="tb-btn" :title="t('titlebar.minimize')" @click="minimise">
         <Minus :size="16" />
@@ -86,25 +83,25 @@ onUnmounted(() => {
 
 <style scoped>
 .titlebar {
-  height: 53px;
-  flex: none;
+  grid-area: titlebar;
   display: flex;
   align-items: center;
+  min-width: 0;
   background: var(--yy-bg-sunken);
   border-bottom: 1px solid var(--yy-border);
   user-select: none;
 }
 .titlebar-brand {
-  flex: 0 0 var(--yy-sidebar-width);
+  flex: 1;
   display: flex;
   align-items: center;
   align-self: stretch;
   gap: 10px;
-  padding-inline: 18px;
-  background: var(--yy-sidebar);
-  border-inline-end: 1px solid var(--yy-border);
+  min-width: 0;
+  padding-inline: var(--yy-content-padding);
 }
 .titlebar-mark {
+  flex: none;
   width: 16px;
   height: 16px;
   border-radius: 4px;
@@ -115,23 +112,10 @@ onUnmounted(() => {
   font-size: 13px;
   font-weight: 550;
   color: var(--yy-text-muted);
-  pointer-events: none;
-}
-.titlebar-caption {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  align-self: stretch;
-  min-width: 0;
-  padding-inline: 22px;
-  color: var(--yy-text-muted);
-  font-size: 13px;
-  font-weight: 550;
-}
-.titlebar-caption span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  pointer-events: none;
 }
 .titlebar-controls {
   flex: none;
