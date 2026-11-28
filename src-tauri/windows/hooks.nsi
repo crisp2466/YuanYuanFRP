@@ -25,7 +25,7 @@
   !verbose ${MUI_VERBOSE}
 
   !insertmacro MUI_PAGE_INIT
-  !undef MUI_PAGE_CUSTOMFUNCTION_PRE
+  !undef /noerrors MUI_PAGE_CUSTOMFUNCTION_PRE
   !insertmacro MUI_PAGE_FUNCTION_FULLWINDOW
 
   Page custom YYWelcomePageShow
@@ -102,6 +102,27 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!macro YY_REMOVE_FRPC DIRECTORY
+  StrCpy $0 "${DIRECTORY}"
+  System::Call 'kernel32::GetFileAttributesW(w r0) i.r1'
+  ${If} $1 <> -1
+    ; Preserve junctions and directory symlinks that belong to the user.
+    IntOp $1 $1 & 0x400
+    ${If} $1 = 0
+      ${If} ${FileExists} "$0\frpc.exe"
+        ClearErrors
+        Delete "$0\frpc.exe"
+        ${If} ${Errors}
+          DetailPrint "无法删除托管的 frpc 文件 $0\frpc.exe。"
+          SetErrorLevel 2
+        ${Else}
+          RMDir "$0"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
@@ -115,12 +136,10 @@ FunctionEnd
     Delete "$PLUGINSDIR\yyfrp-defender.ps1"
   ${EndIf}
 
-  ; frpc is downloaded at runtime into bin\ (older builds used frpc\). The
-  ; stock uninstaller only does a non-recursive RMDir, so these leftovers would
-  ; otherwise block the install directory from being removed.
+  ; Keep unrelated files in custom installation directories.
   ${If} $UpdateMode <> 1
-    RmDir /r "$INSTDIR\bin"
-    RmDir /r "$INSTDIR\frpc"
+    !insertmacro YY_REMOVE_FRPC "$INSTDIR\bin"
+    !insertmacro YY_REMOVE_FRPC "$INSTDIR\frpc"
     RMDir "$INSTDIR"
   ${EndIf}
 
@@ -133,5 +152,11 @@ FunctionEnd
   ${AndIf} $UpdateMode <> 1
     SetShellVarContext current
     RmDir /r "$APPDATA\YuanYuanFRP"
+    ${If} ${FileExists} "$APPDATA\YuanYuanFRP\*.*"
+    ${OrIf} ${FileExists} "$APPDATA\${BUNDLEID}\*.*"
+    ${OrIf} ${FileExists} "$LOCALAPPDATA\${BUNDLEID}\*.*"
+      DetailPrint "部分 YuanYuanFRP 应用数据未能删除。"
+      SetErrorLevel 2
+    ${EndIf}
   ${EndIf}
 !macroend

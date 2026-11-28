@@ -1,10 +1,8 @@
 import { reactive, computed } from "vue";
-import { createDiscreteApi } from "naive-ui";
+import { createDiscreteApi, darkTheme } from "naive-ui";
 import * as api from "./api";
-import { setLanguage } from "./i18n";
+import { setLanguage, t } from "./i18n";
 import { LEGAL_VERSION, type LegalTab } from "./legal";
-
-const { message } = createDiscreteApi(["message"]);
 
 /** Surfaces backend errors instead of letting them vanish as unhandled rejections. */
 function fail(err: unknown) {
@@ -13,19 +11,20 @@ function fail(err: unknown) {
       ? err
       : err instanceof Error
         ? err.message
-        : String(err ?? "操作失败");
+        : String(err ?? t("common.actionFailed"));
   message.error(text);
 }
 
 /** Runs an action with busy-state handling and user-visible error reporting. */
 async function act(fn: () => Promise<void>, refreshAfter = true) {
+  if (state.busy) return;
   state.busy = true;
   try {
     await fn();
-    if (refreshAfter) await refresh();
   } catch (err) {
     fail(err);
   } finally {
+    if (refreshAfter) await refresh();
     state.busy = false;
   }
 }
@@ -33,6 +32,10 @@ async function act(fn: () => Promise<void>, refreshAfter = true) {
 export type View = "dashboard" | "tunnels" | "logs" | "settings";
 
 const maxLogs = 1000;
+let lastClearedLogId = 0;
+let stateEventVersion = 0;
+let themeRequest = 0;
+let pendingSettingsWrite = Promise.resolve();
 
 function readCachedTheme(): "dark" | "light" {
   try {
@@ -46,7 +49,7 @@ function readLegalAccepted(): boolean {
   try {
     return localStorage.getItem("yy-legal-accepted") === LEGAL_VERSION;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -61,6 +64,7 @@ const state = reactive({
   themeOverride: null as string | null,
   logs: [] as api.LogEntry[],
   logsPaused: false,
+  logsClearing: false,
   pendingLogs: [] as api.LogEntry[],
   view: "dashboard" as View,
   profileModalOpen: false,
@@ -76,6 +80,22 @@ const state = reactive({
   legalOpen: !legalAccepted,
   legalConsent: !legalAccepted,
   legalTab: "privacy" as LegalTab,
+});
+
+const { message } = createDiscreteApi(["message"], {
+  configProviderProps: computed(() => ({
+    theme: state.resolvedTheme === "dark" ? darkTheme : null,
+    themeOverrides: {
+      common: {
+        fontFamily: "var(--yy-font)",
+        borderRadius: "var(--yy-radius-sm)",
+        popoverColor: "var(--yy-bg-elevated)",
+        textColor2: "var(--yy-text)",
+        errorColor: "var(--yy-danger)",
+        boxShadow2: "var(--yy-shadow)",
+      },
+    },
+  })),
 });
 
 const activeProfile = computed(() => {
@@ -111,58 +131,83 @@ function applyTheme() {
  * 不需要用户再点「保存」；其他设置仍走 updateSettings。
  */
 async function setTheme(theme: string) {
+  if (!state.appState) return;
+  const request = ++themeRequest;
   state.themeOverride = theme;
   applyTheme();
-  const current = state.appState?.settings;
-  if (!current) return;
   try {
-    await api.updateSettings({ ...current, theme });
-    if (state.appState) state.appState.settings.theme = theme;
-    state.themeOverride = null;
-    applyTheme();
+    await writeSettings(async () => {
+      if (request !== themeRequest || !state.appState) return;
+      await api.updateSettings({ ...state.appState.settings, theme });
+      await refresh();
+    });
   } catch (err) {
-    state.themeOverride = null;
-    applyTheme();
     fail(err);
+    await refresh();
+  } finally {
+    if (request === themeRequest) {
+      state.themeOverride = null;
+      applyTheme();
+    }
   }
+}
+
+function writeSettings(write: () => Promise<void>) {
+  const result = pendingSettingsWrite.then(write);
+  pendingSettingsWrite = result.catch(() => {});
+  return result;
+}
+
+function mergeLogs(current: api.LogEntry[], batch: api.LogEntry[]) {
+  const byId = new Map(current.map((entry) => [entry.id, entry]));
+  for (const entry of batch) {
+    if (entry.id > lastClearedLogId) byId.set(entry.id, entry);
+  }
+  return [...byId.values()].sort((a, b) => a.id - b.id).slice(-maxLogs);
 }
 
 function appendLogs(batch: api.LogEntry[]) {
   if (state.logsPaused) {
-    state.pendingLogs.push(...batch);
-    if (state.pendingLogs.length > maxLogs) {
-      state.pendingLogs.splice(0, state.pendingLogs.length - maxLogs);
-    }
-    return;
+    const visibleIds = new Set(state.logs.map((entry) => entry.id));
+    state.pendingLogs = mergeLogs(state.pendingLogs, batch.filter((entry) => !visibleIds.has(entry.id)));
+  } else {
+    state.logs = mergeLogs(state.logs, batch);
   }
-  state.logs.push(...batch);
-  if (state.logs.length > maxLogs) {
-    state.logs.splice(0, state.logs.length - maxLogs);
-  }
+}
+
+function applyAppState(next: api.AppState) {
+  state.appState = next;
+  setLanguage(next.settings.language);
+  applyTheme();
 }
 
 async function refresh() {
+  const version = stateEventVersion;
   try {
-    state.appState = await api.getState();
-    if (state.appState) setLanguage(state.appState.settings.language);
-    applyTheme();
+    const next = await api.getState();
+    if (version === stateEventVersion) applyAppState(next);
   } catch (err) {
-    console.error(err);
+    fail(err);
+  } finally {
+    state.loaded = true;
   }
-  state.loaded = true;
 }
 
 async function init() {
-  await refresh();
-  api.onStateChange((next) => {
-    state.appState = next;
-    if (next) setLanguage(next.settings.language);
-    applyTheme();
-  });
-  api.onLogsBatch((batch) => appendLogs(batch));
-  api.onUpdateProgress((progress) => {
-    state.download = progress;
-  });
+  const subscriptions = await Promise.allSettled([
+    api.onStateChange((next) => {
+      stateEventVersion++;
+      applyAppState(next);
+    }),
+    api.onLogsBatch(appendLogs),
+    api.onUpdateProgress((progress) => {
+      state.download = progress;
+    }),
+  ]);
+  for (const subscription of subscriptions) {
+    if (subscription.status === "rejected") fail(subscription.reason);
+  }
+  await Promise.all([refresh(), loadLogs()]);
   // 「跟随系统」时响应 Windows 深浅色切换
   const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
   mq?.addEventListener?.("change", () => {
@@ -174,6 +219,7 @@ async function init() {
 
 function setView(view: View) {
   state.view = view;
+  if (view === "logs") void loadLogs();
 }
 
 function openLegal(tab: LegalTab = "privacy") {
@@ -228,16 +274,10 @@ function openProfileEdit(id: string) {
 }
 
 async function saveProfile(profile: api.Profile) {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.saveProfile(profile);
     state.profileModalOpen = false;
-    await refresh();
-  } catch (err) {
-    fail(err);
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function deleteProfile(id: string) {
@@ -253,6 +293,7 @@ async function duplicateProfile(id: string) {
 }
 
 async function activateProfile(id: string) {
+  if (state.appState?.activeProfileId === id) return;
   await act(async () => {
     await api.activateProfile(id);
   });
@@ -265,13 +306,9 @@ async function start() {
 }
 
 async function stop() {
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.stop();
-    await refresh();
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 async function restart() {
@@ -281,19 +318,31 @@ async function restart() {
 }
 
 async function loadLogs() {
-  state.logs = await api.getLogs();
+  try {
+    appendLogs(await api.getLogs());
+  } catch (err) {
+    fail(err);
+  }
 }
 
 async function clearLogs() {
-  state.logs = [];
-  state.pendingLogs = [];
-  await api.clearLogs();
+  if (state.logsClearing) return;
+  state.logsClearing = true;
+  try {
+    lastClearedLogId = await api.clearLogs();
+    state.logs = state.logs.filter((entry) => entry.id > lastClearedLogId);
+    state.pendingLogs = state.pendingLogs.filter((entry) => entry.id > lastClearedLogId);
+  } catch (err) {
+    fail(err);
+  } finally {
+    state.logsClearing = false;
+  }
 }
 
 function toggleLogsPause() {
   state.logsPaused = !state.logsPaused;
   if (!state.logsPaused && state.pendingLogs.length) {
-    appendLogs(state.pendingLogs);
+    state.logs = mergeLogs(state.logs, state.pendingLogs);
     state.pendingLogs = [];
   }
 }
@@ -321,41 +370,43 @@ function openProxyEdit(profileId: string, proxy: api.ProxyConfig) {
   state.proxyModalOpen = true;
 }
 
-async function saveProxy(proxy: api.ProxyConfig) {
-  const profile = state.appState?.profiles.find((p) => p.id === state.proxyProfileId);
-  if (!profile) return;
-  const idx = profile.proxies.findIndex((p) => p.id === proxy.id);
-  if (idx >= 0) {
-    profile.proxies[idx] = proxy;
-  } else {
-    proxy.id = proxy.id || crypto.randomUUID();
-    profile.proxies.push(proxy);
-  }
-  state.proxyModalOpen = false;
-  await saveProfile(profile);
+async function saveProxy(profile: api.Profile) {
+  await act(async () => {
+    await api.saveProfile(profile);
+    state.proxyModalOpen = false;
+  });
 }
 
 async function deleteProxy(profileId: string, proxyId: string) {
   const profile = state.appState?.profiles.find((p) => p.id === profileId);
   if (!profile) return;
-  profile.proxies = profile.proxies.filter((p) => p.id !== proxyId);
-  await saveProfile(profile);
+  await act(async () => {
+    await api.saveProfile({ ...profile, proxies: profile.proxies.filter((p) => p.id !== proxyId) });
+  });
 }
 
 /** Enables/disables a tunnel; a disabled one is left out of the frpc config. */
 async function toggleProxy(profileId: string, proxyId: string, disabled: boolean) {
   const profile = state.appState?.profiles.find((p) => p.id === profileId);
   if (!profile) return;
-  const proxy = profile.proxies.find((p) => p.id === proxyId);
-  if (!proxy) return;
-  proxy.disabled = disabled;
-  await saveProfile(profile);
+  await act(async () => {
+    const proxies = profile.proxies.map((p) => p.id === proxyId ? { ...p, disabled } : p);
+    await api.saveProfile({ ...profile, proxies });
+  });
 }
 
 async function updateSettings(settings: api.Settings) {
+  const draft = { ...settings };
   await act(async () => {
-    await api.updateSettings(settings);
-  });
+    await writeSettings(async () => {
+      try {
+        const theme = state.themeOverride ?? state.appState?.settings.theme ?? draft.theme;
+        await api.updateSettings({ ...draft, theme });
+      } finally {
+        await refresh();
+      }
+    });
+  }, false);
 }
 
 async function checkForUpdate() {
@@ -366,20 +417,16 @@ async function checkForUpdate() {
 
 async function installUpdate() {
   // The download runs in the background; progress arrives via onUpdateProgress.
-  state.busy = true;
-  try {
+  await act(async () => {
     await api.installUpdate();
-  } catch (err) {
-    fail(err);
-  } finally {
-    state.busy = false;
-  }
+  });
 }
 
 /** Opens (or reveals) the frpc TOML generated for the active profile. */
 async function openConfigFile(reveal = false) {
   try {
-    await api.openConfigFile(activeProfile.value?.id ?? "", reveal);
+    if (!activeProfile.value) return;
+    await api.openConfigFile(activeProfile.value.id, reveal);
   } catch (err) {
     fail(err);
   }

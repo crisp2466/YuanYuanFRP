@@ -5,12 +5,12 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use crate::app::App;
-use crate::types::{
-    AppState, LogEntry, Profile, RuntimeInfo, Settings, ValidationIssue, STATUS_RUNNING,
-};
+use crate::types::{AppState, LogEntry, Profile, RuntimeInfo, Settings, ValidationIssue};
+use crate::validation::validate_profile as validate_config;
 
 #[tauri::command]
 pub async fn get_state(state: State<'_, Arc<App>>) -> Result<AppState, String> {
+    let _operation = state.operations.lock().await;
     Ok(state.snapshot().await)
 }
 
@@ -20,17 +20,10 @@ pub async fn save_profile(
     app: AppHandle,
     profile: Profile,
 ) -> Result<Profile, String> {
-    // Refuse to edit the profile that is currently running.
-    {
-        let active_id = state.runner.active_profile_id().await;
-        if active_id == profile.id && state.runner.status().await == STATUS_RUNNING {
-            return Err("请先停止运行中的配置再修改".into());
-        }
-    }
-
-    let issues = state.validate(&profile).await;
-    if let Some(first) = issues.first() {
-        return Err(first.message.clone());
+    let _operation = state.operations.lock().await;
+    let process = state.runner.snapshot().await;
+    if process.has_child && process.profile_id == profile.id {
+        return Err("请先停止运行中的配置再修改".into());
     }
 
     let saved = {
@@ -47,11 +40,10 @@ pub async fn delete_profile(
     app: AppHandle,
     id: String,
 ) -> Result<(), String> {
-    {
-        let active_id = state.runner.active_profile_id().await;
-        if active_id == id && state.runner.status().await == STATUS_RUNNING {
-            return Err("请先停止运行中的配置再删除".into());
-        }
+    let _operation = state.operations.lock().await;
+    let process = state.runner.snapshot().await;
+    if process.has_child && process.profile_id == id {
+        return Err("请先停止运行中的配置再删除".into());
     }
     {
         let mut store = state.store.lock().await;
@@ -67,6 +59,7 @@ pub async fn duplicate_profile(
     app: AppHandle,
     id: String,
 ) -> Result<Profile, String> {
+    let _operation = state.operations.lock().await;
     let clone = {
         let mut store = state.store.lock().await;
         store.duplicate_profile(&id)?
@@ -81,39 +74,22 @@ pub async fn activate_profile(
     app: AppHandle,
     id: String,
 ) -> Result<(), String> {
-    let was_running = state.runner.status().await == STATUS_RUNNING;
-    {
-        let mut store = state.store.lock().await;
-        store.set_active_profile(&id)?;
-    }
-    if was_running {
-        state.restart_active().await?;
-    }
-    state.emit_state(&app).await;
-    Ok(())
+    state.activate(&app, &id).await
 }
 
 #[tauri::command]
 pub async fn start(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
-    let result = state.start_active().await;
-    state.emit_state(&app).await;
-    result
+    state.start(&app, false).await
 }
 
 #[tauri::command]
 pub async fn stop(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
-    state.mark_user_stopped();
-    state.runner.stop().await?;
-    state.refresh_runtime().await;
-    state.emit_state(&app).await;
-    Ok(())
+    state.stop(&app).await
 }
 
 #[tauri::command]
 pub async fn restart(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
-    let result = state.restart_active().await;
-    state.emit_state(&app).await;
-    result
+    state.start(&app, true).await
 }
 
 #[tauri::command]
@@ -122,9 +98,8 @@ pub async fn get_logs(state: State<'_, Arc<App>>) -> Result<Vec<LogEntry>, Strin
 }
 
 #[tauri::command]
-pub async fn clear_logs(state: State<'_, Arc<App>>) -> Result<(), String> {
-    state.logs.clear();
-    Ok(())
+pub async fn clear_logs(state: State<'_, Arc<App>>) -> Result<i64, String> {
+    Ok(state.logs.clear())
 }
 
 #[tauri::command]
@@ -141,17 +116,7 @@ pub async fn update_settings(
     app: AppHandle,
     settings: Settings,
 ) -> Result<(), String> {
-    {
-        let mut store = state.store.lock().await;
-        store.update_settings(settings.clone())?;
-    }
-    {
-        let mut updater = state.updater.lock().await;
-        updater.set_source(&settings.frpc_source);
-    }
-    state.apply_autostart(&settings).await?;
-    state.emit_state(&app).await;
-    Ok(())
+    state.change_settings(&app, settings).await
 }
 
 #[tauri::command]
@@ -159,27 +124,19 @@ pub async fn check_for_update(
     state: State<'_, Arc<App>>,
     app: AppHandle,
 ) -> Result<RuntimeInfo, String> {
-    state.refresh_runtime().await;
-    state.emit_state(&app).await;
-    Ok(state.runtime.lock().await.clone())
+    state.check_for_update(&app).await
 }
 
 #[tauri::command]
-pub async fn install_update(
-    state: State<'_, Arc<App>>,
-    app: AppHandle,
-) -> Result<(), String> {
-    if state.runner.status().await == STATUS_RUNNING {
-        return Err("请先停止 frpc 再更新".into());
-    }
-    state.inner().clone().spawn_install(app)
+pub async fn install_update(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
+    state.inner().install(&app).await
 }
 
 #[tauri::command]
 pub async fn hide_window(app: AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+        window.hide().map_err(|err| err.to_string())?;
     }
     Ok(())
 }
@@ -188,16 +145,16 @@ pub async fn hide_window(app: AppHandle) -> Result<(), String> {
 pub async fn show_window(app: AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
+        window.show().map_err(|err| err.to_string())?;
+        window.unminimize().map_err(|err| err.to_string())?;
+        window.set_focus().map_err(|err| err.to_string())?;
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn quit(app: AppHandle) -> Result<(), String> {
-    app.exit(0);
-    Ok(())
+pub async fn quit(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
+    state.shutdown(&app).await
 }
 
 /// Regenerates the frpc TOML for a profile and opens it. With `reveal = true`
@@ -209,6 +166,7 @@ pub async fn open_config_file(
     profile_id: String,
     reveal: bool,
 ) -> Result<String, String> {
+    let _operation = state.operations.lock().await;
     let (profile, config_root) = {
         let store = state.store.lock().await;
         let profile = if profile_id.is_empty() {
@@ -217,6 +175,9 @@ pub async fn open_config_file(
             store.find_profile(&profile_id).cloned()
         }
         .ok_or_else(|| "请先选择一个配置".to_string())?;
+        if let Some(issue) = validate_config(&profile, store.profiles(), &profile.id).first() {
+            return Err(issue.message.clone());
+        }
         (profile, store.dir().to_path_buf())
     };
 

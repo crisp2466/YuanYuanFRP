@@ -1,19 +1,22 @@
-//! frpc binary management: version discovery, mirrored download with live
-//! progress, checksum verification and archive extraction.
+//! Downloads and verifies official frpc releases before replacing the installed binary.
 
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 
-use crate::types::{
-    DownloadProgress, RuntimeInfo, FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB,
-};
+use crate::types::{DownloadProgress, RuntimeInfo, FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB};
 
 const REPO_API: &str = "https://api.github.com/repos/fatedier/frp/releases/latest";
-
-/// Ordered mirror prefixes used when the ghproxy source is selected.
+const RELEASE_DOWNLOADS: &str = "https://github.com/fatedier/frp/releases/download";
+const CHECKSUM_FILE: &str = "frp_sha256_checksums.txt";
 const GHPROXY_PREFIXES: [&str; 2] = ["https://gh-proxy.com/", "https://ghproxy.net/"];
+const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 
 pub struct Updater {
     dir: PathBuf,
@@ -21,10 +24,11 @@ pub struct Updater {
     latest: String,
 }
 
-#[derive(serde::Deserialize, Clone)]
+#[derive(serde::Deserialize)]
 struct Asset {
     name: String,
-    browser_download_url: String,
+    size: u64,
+    digest: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -33,8 +37,21 @@ struct Release {
     assets: Vec<Asset>,
 }
 
-pub fn trim_v(tag: &str) -> String {
-    tag.trim().trim_start_matches('v').to_string()
+struct StagingDirectory(PathBuf);
+
+impl StagingDirectory {
+    fn new(parent: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(parent)?;
+        let path = parent.join(format!(".yuanyuanfrp-update-{}", crate::id::new_id()));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for StagingDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn frpc_file_name() -> &'static str {
@@ -45,526 +62,614 @@ fn frpc_file_name() -> &'static str {
     }
 }
 
-/// Older builds kept frpc in `frpc/`. Copy it into the new `bin/` location so
-/// existing installs keep working without re-downloading.
+/// Keep the legacy copy in place, and promote a complete copy on the same filesystem.
 fn migrate_legacy_binary(app_dir: &Path, new_dir: &Path) {
     let legacy = app_dir.join("frpc").join(frpc_file_name());
     let target = new_dir.join(frpc_file_name());
-    if target.exists() || !legacy.exists() {
+    if target.exists() || !is_executable_file(&legacy) {
         return;
     }
-    if std::fs::create_dir_all(new_dir).is_err() {
+    let Ok(stage) = StagingDirectory::new(new_dir) else {
         return;
-    }
-    if std::fs::copy(&legacy, &target).is_ok() {
-        // The legacy directory is left in place; it is harmless and the user
-        // may still be running that copy.
-    }
-}
-
-fn os_name() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
+    };
+    let staged = stage.0.join(frpc_file_name());
+    if std::fs::copy(&legacy, &staged).is_ok() {
+        let _ = std::fs::rename(staged, target);
     }
 }
 
-fn arch_name() -> &'static str {
-    if cfg!(target_arch = "x86_64") {
-        "amd64"
-    } else if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "386"
-    }
-}
-
-fn archive_suffix() -> &'static str {
-    if cfg!(windows) {
-        ".zip"
-    } else {
-        ".tar.gz"
-    }
+fn archive_name(version: &str) -> Result<String, String> {
+    let os = match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "darwin",
+        "linux" => "linux",
+        other => return Err(format!("不支持的 frpc 操作系统：{other}")),
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        other => return Err(format!("不支持的 frpc 架构：{other}")),
+    };
+    let suffix = if cfg!(windows) { ".zip" } else { ".tar.gz" };
+    Ok(format!("frp_{version}_{os}_{arch}{suffix}"))
 }
 
 impl Updater {
     pub fn new(app_dir: &Path) -> Self {
-        // Stored under bin/ rather than frpc/: some security suites block
-        // execution from a directory literally named "frpc" (the process then
-        // exits silently with status 0), which looked like a corrupt download.
+        // Some security suites silently block executables in a directory named "frpc".
         let dir = app_dir.join("bin");
-        let me = Self {
-            dir: dir.clone(),
-            source: FRPC_SOURCE_GHPROXY.to_string(),
-            latest: String::new(),
-        };
         migrate_legacy_binary(app_dir, &dir);
-        me
+        Self {
+            dir,
+            source: FRPC_SOURCE_GHPROXY.into(),
+            latest: String::new(),
+        }
     }
 
     pub fn set_source(&mut self, source: &str) {
         self.source = match source {
-            FRPC_SOURCE_GITHUB => FRPC_SOURCE_GITHUB.to_string(),
-            _ => FRPC_SOURCE_GHPROXY.to_string(),
+            FRPC_SOURCE_GITHUB => FRPC_SOURCE_GITHUB.into(),
+            _ => FRPC_SOURCE_GHPROXY.into(),
         };
     }
 
     pub fn binary_path(&self) -> PathBuf {
-        if cfg!(windows) {
-            self.dir.join("frpc.exe")
-        } else {
-            self.dir.join("frpc")
-        }
+        self.dir.join(frpc_file_name())
     }
 
-    pub fn is_installed(&self) -> bool {
-        std::fs::metadata(self.binary_path())
-            .map(|m| m.len() > 0)
-            .unwrap_or(false)
-    }
-
-    /// Confirms the binary really runs and returns its version.
-    ///
-    /// An anti-virus suite can let the process start but block it silently: the
-    /// exit status is 0 and nothing is printed. Without this probe the UI would
-    /// only ever say "error", with no hint about the cause.
     pub async fn verify_binary(&self) -> Result<String, String> {
-        let path = self.binary_path();
-        if !path.exists() {
-            return Err("frpc 未安装".into());
-        }
-        let output = tokio::process::Command::new(&path)
-            .arg("-v")
-            .output()
-            .await
-            .map_err(|e| format!("frpc 无法执行: {}", e))?;
-
-        let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-        text.push_str(&String::from_utf8_lossy(&output.stderr));
-        let text = text.trim().to_string();
-
-        if text.is_empty() {
-            return Err(format!(
-                "frpc 无法运行（路径 {} 可能被安全软件拦截），请尝试重新安装到其他目录",
-                path.display()
-            ));
-        }
-        Ok(extract_version(&text).unwrap_or(text))
+        probe_version(&self.binary_path()).await
     }
 
-    /// Runs `frpc -v` and extracts the version string.
-    async fn installed_version(&self) -> Option<String> {
-        let path = self.binary_path();
-        if !path.exists() {
-            return None;
-        }
-        let output = tokio::process::Command::new(&path)
-            .arg("-v")
-            .output()
-            .await
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        extract_version(&text)
+    pub async fn installed_info(&self) -> RuntimeInfo {
+        let version = self.verify_binary().await.unwrap_or_default();
+        self.info_for_version(&version)
     }
 
-    /// Reports installed and latest versions.
-    pub async fn current_info(&mut self) -> RuntimeInfo {
-        let mut info = RuntimeInfo {
-            path: self.binary_path().to_string_lossy().to_string(),
+    pub fn info_for_version(&self, version: &str) -> RuntimeInfo {
+        let update_available = matches!(
+            (version_parts(&self.latest), version_parts(version)),
+            (Some(latest), Some(installed)) if latest > installed
+        );
+        RuntimeInfo {
+            path: self.binary_path().to_string_lossy().into_owned(),
+            installed: !version.is_empty(),
+            version: version.into(),
+            latest_version: self.latest.clone(),
+            update_available,
             ..Default::default()
-        };
-
-        if let Some(version) = self.installed_version().await {
-            info.installed = true;
-            info.version = version;
-        } else if self.is_installed() {
-            info.installed = true;
         }
-
-        match fetch_release().await {
-            Ok(release) => {
-                let latest = trim_v(&release.tag_name);
-                self.latest = latest.clone();
-                info.latest_version = latest;
-            }
-            Err(_) => info.latest_version = self.latest.clone(),
-        }
-
-        if !info.version.is_empty() && !info.latest_version.is_empty() {
-            info.update_available = compare_semver(&info.latest_version, &info.version) > 0;
-        }
-        info
     }
 
-    /// Downloads, verifies and installs the latest frpc. The callback receives
-    /// progress updates; it is invoked on the tokio runtime.
-    pub async fn install_latest<F>(&self, progress: F) -> Result<(), String>
+    pub async fn latest_version() -> Result<String, String> {
+        let client = http_client()?;
+        Ok(fetch_release(&client).await?.version().into())
+    }
+
+    pub fn set_latest_version(&mut self, latest: String) {
+        self.latest = latest;
+    }
+
+    /// Every attempt emits a terminal event, including metadata and staging failures.
+    pub async fn install_latest<F>(&mut self, progress: F) -> Result<(), String>
     where
         F: Fn(DownloadProgress) + Send + Sync,
     {
-        progress(DownloadProgress {
-            active: true,
-            stage: "downloading".into(),
-            ..Default::default()
+        progress(active_progress("downloading", 0, 0));
+        let result = self.install(&progress).await;
+        progress(match &result {
+            Ok(()) => DownloadProgress {
+                stage: "done".into(),
+                percent: 100,
+                ..Default::default()
+            },
+            Err(error) => DownloadProgress {
+                stage: "error".into(),
+                error: error.clone(),
+                ..Default::default()
+            },
         });
+        result
+    }
 
-        let release = fetch_release()
-            .await
-            .map_err(|e| {
-                progress(DownloadProgress {
-                    active: false,
-                    stage: "error".into(),
-                    error: e.clone(),
-                    ..Default::default()
-                });
-                e
-            })?;
-
-        let version = trim_v(&release.tag_name);
-        let want = format!(
-            "frp_{}_{}_{}{}",
-            version,
-            os_name(),
-            arch_name(),
-            archive_suffix()
-        );
+    async fn install(&mut self, progress: &impl Fn(DownloadProgress)) -> Result<(), String> {
+        let client = http_client()?;
+        let release = fetch_release(&client).await?;
+        self.latest = release.version().into();
+        let name = archive_name(release.version())?;
         let asset = release
             .assets
             .iter()
-            .find(|a| a.name == want)
-            .ok_or_else(|| format!("未找到适合 {}/{} 的 frpc 发行包", os_name(), arch_name()))?;
+            .find(|asset| asset.name == name && asset.size > 0)
+            .ok_or_else(|| format!("未找到适用的 frpc 发行包：{name}"))?;
+        let expected = release.expected_digest(&client, asset).await?;
 
-        let temp_dir = std::env::temp_dir().join(format!(
-            "yuanyuanfrp-update-{}-{}",
-            std::process::id(),
-            crate::id::new_id()
-        ));
-        std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+        let stage =
+            StagingDirectory::new(&self.dir).map_err(|e| format!("创建 frpc 更新目录失败：{e}"))?;
+        let archive = stage.0.join("frp.archive");
+        let original_url = release.download_url(&asset.name);
+        self.download_with_fallback(
+            &client,
+            &original_url,
+            &archive,
+            asset.size,
+            &expected,
+            progress,
+        )
+        .await?;
 
-        let archive_path = temp_dir.join(&asset.name);
-        let result = self
-            .download_with_fallback(&asset.browser_download_url, &archive_path, &progress)
-            .await;
-
-        if let Err(err) = result {
-            progress(DownloadProgress {
-                active: false,
-                stage: "error".into(),
-                error: err.clone(),
-                ..Default::default()
-            });
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err(format!("下载 frpc 失败: {}", err));
-        }
-
-        progress(DownloadProgress {
-            active: true,
-            stage: "verifying".into(),
-            percent: 100,
-            ..Default::default()
-        });
-        if let Some(checksum) = release
-            .assets
-            .iter()
-            .find(|a| a.name == "frp_sha256_checksums.txt")
-        {
-            let _ = self
-                .verify_checksum(&checksum.browser_download_url, &asset.name, &archive_path)
-                .await;
-        }
-
-        progress(DownloadProgress {
-            active: true,
-            stage: "extracting".into(),
-            percent: 100,
-            ..Default::default()
-        });
-        let extracted = temp_dir.join("frpc-bin");
-        if let Err(err) = extract_frpc(&archive_path, &asset.name, &extracted) {
-            progress(DownloadProgress {
-                active: false,
-                stage: "error".into(),
-                error: err.clone(),
-                ..Default::default()
-            });
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err(format!("解压 frpc 失败: {}", err));
-        }
-
-        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        let dest = self.binary_path();
-        if dest.exists() {
-            std::fs::remove_file(&dest)
-                .map_err(|e| format!("替换旧 frpc 失败，请先停止运行: {}", e))?;
-        }
-        std::fs::rename(&extracted, &dest).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_dir_all(&temp_dir);
-
-        progress(DownloadProgress {
-            active: false,
-            stage: "done".into(),
-            percent: 100,
-            ..Default::default()
-        });
-        Ok(())
+        progress(active_progress("extracting", asset.size, asset.size));
+        let staged_binary = stage.0.join(frpc_file_name());
+        extract_frpc(&archive, &asset.name, &staged_binary)
+            .map_err(|e| format!("解压 frpc 失败：{e}"))?;
+        promote_binary(&staged_binary, &self.binary_path(), release.version()).await
     }
 
-    /// Tries each mirror in order, then GitHub direct as a last resort.
-    async fn download_with_fallback<F>(
+    /// Try each mirror in order, then GitHub. Invalid archives follow the same
+    /// fallback path as failed requests.
+    async fn download_with_fallback(
         &self,
+        client: &reqwest::Client,
         original: &str,
         dest: &Path,
-        progress: &F,
-    ) -> Result<(), String>
-    where
-        F: Fn(DownloadProgress),
-    {
-        if self.source != FRPC_SOURCE_GHPROXY || !original.starts_with("https://") {
-            return download_with_progress(original, dest, progress).await;
-        }
-
-        for prefix in GHPROXY_PREFIXES {
-            let url = format!("{}{}", prefix, original);
-            match download_with_progress(&url, dest, progress).await {
-                Ok(()) => return Ok(()),
-                Err(_) => {
-                    let _ = std::fs::remove_file(dest);
-                }
-            }
-        }
-        download_with_progress(original, dest, progress).await
-    }
-
-    async fn verify_checksum(
-        &self,
-        checksum_url: &str,
-        asset_name: &str,
-        archive_path: &Path,
+        size: u64,
+        expected_digest: &[u8; 32],
+        progress: &impl Fn(DownloadProgress),
     ) -> Result<(), String> {
-        let body = fetch_text(checksum_url).await.map_err(|e| e.to_string())?;
-        let mut expected = String::new();
-        for line in body.lines() {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() >= 2 && fields[1].ends_with(asset_name) {
-                expected = fields[0].to_string();
-                break;
+        let mut sources = Vec::new();
+        if self.source == FRPC_SOURCE_GHPROXY {
+            sources.extend(
+                GHPROXY_PREFIXES
+                    .iter()
+                    .map(|prefix| (*prefix, format!("{prefix}{original}"))),
+            );
+        }
+        sources.push(("GitHub", original.to_string()));
+
+        let mut errors = Vec::new();
+        for (source, url) in sources {
+            progress(active_progress("downloading", 0, size));
+            match download_verified(client, &url, dest, size, expected_digest, progress).await {
+                Ok(()) => return Ok(()),
+                Err(error) => errors.push(format!("{source}：{error}")),
             }
         }
-        if expected.is_empty() {
-            return Ok(());
-        }
-        let data = std::fs::read(archive_path).map_err(|e| e.to_string())?;
-        let actual = hex::encode(Sha256::digest(&data));
-        if !actual.eq_ignore_ascii_case(&expected) {
-            return Err(format!("校验和不匹配: 期望 {} 实际 {}", expected, actual));
-        }
-        Ok(())
+        Err(format!("下载 frpc 失败（{}）", errors.join("；")))
     }
 }
 
-async fn fetch_release() -> Result<Release, String> {
-    let client = http_client()?;
-    let resp = client
+impl Release {
+    fn version(&self) -> &str {
+        self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name)
+    }
+
+    fn download_url(&self, name: &str) -> String {
+        format!("{RELEASE_DOWNLOADS}/{}/{name}", self.tag_name)
+    }
+
+    async fn expected_digest(
+        &self,
+        client: &reqwest::Client,
+        asset: &Asset,
+    ) -> Result<[u8; 32], String> {
+        if let Some(digest) = &asset.digest {
+            return digest
+                .strip_prefix("sha256:")
+                .and_then(parse_digest)
+                .ok_or_else(|| "GitHub 发行包的 SHA-256 格式不正确".into());
+        }
+        if !self.assets.iter().any(|entry| entry.name == CHECKSUM_FILE) {
+            return Err("官方发行包缺少 SHA-256 校验信息".into());
+        }
+        let response = client
+            .get(self.download_url(CHECKSUM_FILE))
+            .timeout(METADATA_TIMEOUT)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| format!("下载官方 SHA-256 校验文件失败：{}", request_error(e)))?;
+
+        let mut stream = response.bytes_stream();
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk
+                .map_err(|e| format!("读取官方 SHA-256 校验文件失败：{}", request_error(e)))?;
+            if chunk.len() > MAX_CHECKSUM_BYTES - body.len() {
+                return Err("官方 SHA-256 校验文件超过大小限制".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let body =
+            std::str::from_utf8(&body).map_err(|_| "官方 SHA-256 校验文件编码无效".to_string())?;
+        checksum_for_asset(body, &asset.name)
+    }
+}
+
+async fn fetch_release(client: &reqwest::Client) -> Result<Release, String> {
+    let response = client
         .get(REPO_API)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "YuanYuanFRP")
+        .timeout(METADATA_TIMEOUT)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("github api {}", resp.status()));
-    }
-    let release: Release = resp.json().await.map_err(|e| e.to_string())?;
-    if release.tag_name.is_empty() {
-        return Err("未解析到发布版本".into());
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| format!("检查 frpc 官方版本失败：{}", request_error(e)))?;
+    let release: Release = response
+        .json()
+        .await
+        .map_err(|e| format!("解析 frpc 发行信息失败：{}", request_error(e)))?;
+    if version_parts(release.version()).is_none() {
+        return Err("frpc 官方发行标签没有有效的版本号".into());
     }
     Ok(release)
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .connect_timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())
+    let mut builder = reqwest::Client::builder()
+        .user_agent("YuanYuanFRP")
+        .https_only(true)
+        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(20));
+    // A managed HTTPS proxy may use a CA supplied by the machine's operator.
+    if let Some(path) = std::env::var_os("SSL_CERT_FILE").filter(|path| !path.is_empty()) {
+        let pem = std::fs::read(path).map_err(|e| format!("读取 SSL_CERT_FILE 失败：{e}"))?;
+        let certificates = reqwest::Certificate::from_pem_bundle(&pem)
+            .map_err(|_| "SSL_CERT_FILE 不是有效的 PEM 证书文件".to_string())?;
+        if certificates.is_empty() {
+            return Err("SSL_CERT_FILE 未包含证书".into());
+        }
+        for certificate in certificates {
+            builder = builder.add_root_certificate(certificate);
+        }
+    }
+    builder.build().map_err(request_error)
 }
 
-async fn fetch_text(url: &str) -> Result<String, String> {
-    let client = http_client()?;
-    let resp = client
-        .get(url)
-        .header("User-Agent", "YuanYuanFRP")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Ok(String::new());
+fn request_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        return "请求超时".into();
     }
-    resp.text().await.map_err(|e| e.to_string())
+    if error.is_connect() {
+        return "无法建立 HTTPS 连接，请检查网络和受信任的证书".into();
+    }
+    error.without_url().to_string()
 }
 
-async fn download_with_progress<F>(url: &str, dest: &Path, progress: &F) -> Result<(), String>
-where
-    F: Fn(DownloadProgress),
-{
-    let client = http_client()?;
-    let resp = client
+fn parse_digest(value: &str) -> Option<[u8; 32]> {
+    let mut digest = [0; 32];
+    hex::decode_to_slice(value, &mut digest).ok()?;
+    Some(digest)
+}
+
+fn checksum_for_asset(body: &str, asset_name: &str) -> Result<[u8; 32], String> {
+    let mut records = body.lines().filter_map(|line| {
+        let (digest, filename) = line.trim_start().split_once(char::is_whitespace)?;
+        let filename = filename.trim();
+        let filename = filename.strip_prefix('*').unwrap_or(filename);
+        (filename == asset_name).then_some(digest)
+    });
+    let digest = records.next().and_then(parse_digest);
+    match digest {
+        Some(digest) if records.next().is_none() => Ok(digest),
+        _ => Err(format!(
+            "官方 SHA-256 校验文件缺少 {asset_name} 的唯一有效记录"
+        )),
+    }
+}
+
+fn active_progress(stage: &str, downloaded: u64, total: u64) -> DownloadProgress {
+    let percent = u128::from(downloaded) * 100 / u128::from(total.max(1));
+    DownloadProgress {
+        active: true,
+        stage: stage.into(),
+        percent: percent.min(100) as u32,
+        downloaded,
+        total,
+        ..Default::default()
+    }
+}
+
+async fn download_verified(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    size: u64,
+    expected_digest: &[u8; 32],
+    progress: &impl Fn(DownloadProgress),
+) -> Result<(), String> {
+    let response = client
         .get(url)
-        .header("User-Agent", "YuanYuanFRP")
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("下载返回 {}", resp.status()));
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(request_error)?;
+    if let Some(length) = response.content_length() {
+        if length != size {
+            return Err(format!(
+                "发行包大小不匹配（收到 {length} 字节，预期 {size} 字节）"
+            ));
+        }
     }
 
-    let total = resp.content_length().unwrap_or(0);
     let mut file = tokio::fs::File::create(dest)
         .await
         .map_err(|e| e.to_string())?;
-
-    let mut downloaded: u64 = 0;
-    let mut last_percent: i32 = -1;
-    let mut stream = resp.bytes_stream();
-
-    use tokio::io::AsyncWriteExt;
+    let mut stream = response.bytes_stream();
+    let mut downloaded = 0;
+    let mut last_percent = 0;
+    let mut hash = Sha256::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        let chunk = chunk.map_err(request_error)?;
+        if chunk.len() as u64 > size - downloaded {
+            return Err(format!("发行包超过预期大小（{size} 字节）"));
+        }
         downloaded += chunk.len() as u64;
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        hash.update(&chunk);
 
-        if total > 0 {
-            let percent = ((downloaded * 100) / total) as i32;
-            if percent != last_percent {
-                last_percent = percent;
-                progress(DownloadProgress {
-                    active: true,
-                    stage: "downloading".into(),
-                    percent: percent.clamp(0, 100) as u32,
-                    downloaded,
-                    total,
-                    error: String::new(),
-                });
-            }
+        let update = active_progress("downloading", downloaded, size);
+        if update.percent != last_percent {
+            last_percent = update.percent;
+            progress(update);
         }
     }
+    if downloaded != size {
+        return Err(format!(
+            "发行包下载不完整（收到 {downloaded} 字节，预期 {size} 字节）"
+        ));
+    }
     file.flush().await.map_err(|e| e.to_string())?;
+
+    progress(active_progress("verifying", downloaded, size));
+    let actual: [u8; 32] = hash.finalize().into();
+    if actual != *expected_digest {
+        return Err("SHA-256 不匹配".into());
+    }
     Ok(())
 }
 
-fn extract_frpc(archive: &Path, archive_name: &str, dest: &Path) -> Result<(), String> {
-    if archive_name.ends_with(".zip") {
-        let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-        for i in 0..zip.len() {
-            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-            let name = entry.name().to_string();
-            let base = name.rsplit('/').next().unwrap_or("");
-            if base == "frpc.exe" || base == "frpc" {
-                let mut out = std::fs::File::create(dest).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-                return Ok(());
+fn extract_frpc(archive: &Path, archive_name: &str, dest: &Path) -> io::Result<()> {
+    let file = std::fs::File::open(archive)?;
+    if let Some(stem) = archive_name.strip_suffix(".zip") {
+        let expected = format!("{stem}/frpc.exe");
+        let mut zip = zip::ZipArchive::new(file)?;
+        let mut entry = zip.by_name(&expected)?;
+        if entry.is_file() {
+            return write_binary(&mut entry, dest);
+        }
+    } else if let Some(stem) = archive_name.strip_suffix(".tar.gz") {
+        let expected = Path::new(stem).join("frpc");
+        let decoder = flate2::read::GzDecoder::new(file);
+        let mut tar = tar::Archive::new(decoder);
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            if entry.header().entry_type().is_file() && entry.path()?.as_ref() == expected {
+                return write_binary(&mut entry, dest);
             }
         }
-        return Err("zip 内未找到 frpc".into());
     }
-
-    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-    let decoder = flate2::read::GzDecoder::new(file);
-    let mut tar = tar::Archive::new(decoder);
-    let entries = tar.entries().map_err(|e| e.to_string())?;
-    for entry in entries {
-        let mut entry = entry.map_err(|e| e.to_string())?;
-        let path = entry.path().map_err(|e| e.to_string())?.to_path_buf();
-        let base = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if base == "frpc" {
-            let mut out = std::fs::File::create(dest).map_err(|e| e.to_string())?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-            return Ok(());
-        }
-    }
-    Err("tar.gz 内未找到 frpc".into())
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "发行包内未找到 frpc 可执行文件",
+    ))
 }
 
-fn extract_version(output: &str) -> Option<String> {
-    let bytes: Vec<char> = output.chars().collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            let start = i;
-            let mut dots = 0;
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == '.') {
-                if bytes[i] == '.' {
-                    dots += 1;
-                }
-                i += 1;
-            }
-            if dots >= 2 {
-                let candidate: String = bytes[start..i].iter().collect();
-                return Some(candidate);
-            }
-        } else {
-            i += 1;
-        }
+fn write_binary(entry: &mut impl Read, dest: &Path) -> io::Result<()> {
+    let mut out = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(dest)?;
+    if io::copy(entry, &mut out)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frpc 可执行文件为空",
+        ));
     }
-    None
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    }
+    out.sync_all()
 }
 
-fn version_parts(version: &str) -> [u32; 3] {
-    let mut parts = [0u32; 3];
-    let digits: String = version
-        .chars()
-        .map(|c| if c.is_ascii_digit() || c == '.' { c } else { ' ' })
-        .collect();
-    for (index, chunk) in digits.split(' ').filter(|s| !s.is_empty()).take(1).enumerate() {
-        let _ = index;
-        for (i, piece) in chunk.split('.').take(3).enumerate() {
-            parts[i] = piece.parse().unwrap_or(0);
-        }
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
     }
-    parts
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
-pub fn compare_semver(a: &str, b: &str) -> i32 {
-    let (av, bv) = (version_parts(a), version_parts(b));
-    for i in 0..3 {
-        if av[i] != bv[i] {
-            return if av[i] < bv[i] { -1 } else { 1 };
-        }
+async fn promote_binary(staged: &Path, dest: &Path, expected_version: &str) -> Result<(), String> {
+    let actual = probe_version(staged).await?;
+    if actual != expected_version {
+        return Err(format!(
+            "frpc 自检版本不符（检测到 {actual}，预期 {expected_version}）"
+        ));
     }
-    0
+    std::fs::rename(staged, dest)
+        .map_err(|e| format!("替换 frpc 失败，请先停止运行并检查安装目录权限：{e}"))
+}
+
+async fn probe_version(path: &Path) -> Result<String, String> {
+    if !is_executable_file(path) {
+        return Err("frpc 不存在或不可执行，请重新安装".into());
+    }
+    let mut command = tokio::process::Command::new(path);
+    command.arg("-v").kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "frpc 版本自检超时".to_string())?
+        .map_err(|e| format!("frpc 无法执行：{e}"))?;
+    if !output.status.success() {
+        return Err(format!("frpc 版本自检失败（{}）", output.status));
+    }
+    let version = [&output.stdout, &output.stderr]
+        .into_iter()
+        .find_map(|bytes| extract_version(&String::from_utf8_lossy(bytes)).map(str::to_owned));
+    version.ok_or_else(|| "frpc 自检未返回有效版本，请检查安装是否完整或是否被安全软件拦截".into())
+}
+
+fn extract_version(output: &str) -> Option<&str> {
+    let text = output.trim();
+    let version = text.strip_prefix("frpc version ").unwrap_or(text);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    version_parts(version).map(|_| version)
+}
+
+fn version_parts(input: &str) -> Option<[u32; 3]> {
+    let mut fields = input.split('.');
+    let mut parts = [0; 3];
+    for part in &mut parts {
+        let field = fields.next()?;
+        if !field.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        *part = field.parse().ok()?;
+    }
+    fields.next().is_none().then_some(parts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const DIGEST: &str = "daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804";
+
     #[test]
-    fn parses_versions() {
-        assert_eq!(extract_version("0.61.1").as_deref(), Some("0.61.1"));
+    fn parses_frpc_versions_without_accepting_failure_text() {
+        assert_eq!(extract_version("0.61.1\n"), Some("0.61.1"));
+        assert_eq!(extract_version("frpc version v0.72.0"), Some("0.72.0"));
+        assert_eq!(extract_version("could not load 0.72.0"), None);
+        assert_eq!(extract_version("0..72.0"), None);
+        assert_eq!(extract_version("0.72.0.1"), None);
+        assert!(version_parts("0.100.0") > version_parts("0.72.0"));
+    }
+
+    #[test]
+    fn official_checksum_requires_exact_asset_and_one_valid_digest() {
+        let asset = "frp_0.72.0_linux_amd64.tar.gz";
+        let record = format!("{DIGEST}  {asset}");
+        let extra = format!("{DIGEST}  prefix-{asset}");
         assert_eq!(
-            extract_version("frpc version 0.72.0").as_deref(),
-            Some("0.72.0")
+            checksum_for_asset(&format!("{extra}\n{record}"), asset).unwrap(),
+            parse_digest(DIGEST).unwrap()
         );
-        assert!(extract_version("no version here").is_none());
+        assert!(checksum_for_asset(&extra, asset).is_err());
+        assert!(checksum_for_asset(&format!("{record}\n{record}"), asset).is_err());
+        assert!(checksum_for_asset(&format!("truncated {asset}"), asset).is_err());
     }
 
     #[test]
-    fn compares_semver() {
-        assert_eq!(compare_semver("0.72.0", "0.61.1"), 1);
-        assert_eq!(compare_semver("0.61.1", "0.61.1"), 0);
-        assert_eq!(compare_semver("0.50.0", "0.61.1"), -1);
+    fn windows_archive_extracts_only_the_release_executable() {
+        use std::io::Write;
+
+        let stage = StagingDirectory::new(&std::env::temp_dir()).unwrap();
+        let archive = stage.0.join("frp.archive");
+        let binary = stage.0.join("frpc.exe");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("elsewhere/frpc.exe", options).unwrap();
+        zip.write_all(b"unrelated").unwrap();
+        zip.start_file("frp_0.72.0_windows_amd64/frpc.exe", options)
+            .unwrap();
+        zip.write_all(b"expected").unwrap();
+        zip.finish().unwrap();
+
+        extract_frpc(&archive, "frp_0.72.0_windows_amd64.zip", &binary).unwrap();
+        assert_eq!(std::fs::read(&binary).unwrap(), b"expected");
     }
 
-    #[test]
-    fn trims_v_prefix() {
-        assert_eq!(trim_v("v0.72.0"), "0.72.0");
-        assert_eq!(trim_v(" 0.72.0 "), "0.72.0");
+    #[tokio::test]
+    async fn staged_download_rejects_same_size_wrong_hash_and_accepts_valid_retry() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/frp.archive", server.local_addr().unwrap());
+        let content = b"verified";
+        let digest: [u8; 32] = Sha256::digest(content).into();
+        let thread = std::thread::spawn(move || {
+            for body in [b"modified", content] {
+                let (mut connection, _) = server.accept().unwrap();
+                let mut request = BufReader::new(&mut connection);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let read = request.read_line(&mut line).unwrap();
+                    if read == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    connection,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                connection.write_all(body).unwrap();
+            }
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let stage = StagingDirectory::new(&std::env::temp_dir()).unwrap();
+        let archive = stage.0.join("frp.archive");
+        let result = download_verified(&client, &url, &archive, 8, &digest, &|_| {}).await;
+        assert_eq!(result, Err("SHA-256 不匹配".into()));
+        download_verified(&client, &url, &archive, 8, &digest, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&archive).unwrap(), content);
+        thread.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_self_test_keeps_existing_binary_and_success_replaces_it() {
+        let stage = StagingDirectory::new(&std::env::temp_dir()).unwrap();
+        let installed = stage.0.join("installed");
+        let candidate = stage.0.join("candidate");
+        let original = b"#!/bin/sh\necho 0.61.1\n";
+        write_binary(&mut original.as_slice(), &installed).unwrap();
+
+        for script in [
+            "#!/bin/sh\necho 0.72.0\nexit 1\n",
+            "#!/bin/sh\necho 'something failed at 0.72.0'\n",
+            "#!/bin/sh\necho 0.71.0\n",
+        ] {
+            write_binary(&mut script.as_bytes(), &candidate).unwrap();
+            assert!(promote_binary(&candidate, &installed, "0.72.0")
+                .await
+                .is_err());
+            assert_eq!(std::fs::read(&installed).unwrap(), original);
+            std::fs::remove_file(&candidate).unwrap();
+        }
+
+        let replacement = b"#!/bin/sh\necho 0.72.0\n";
+        write_binary(&mut replacement.as_slice(), &candidate).unwrap();
+        promote_binary(&candidate, &installed, "0.72.0")
+            .await
+            .unwrap();
+        assert!(is_executable_file(&installed));
+        assert_eq!(std::fs::read(&installed).unwrap(), replacement);
+        assert!(!candidate.exists());
     }
 }

@@ -83,7 +83,7 @@ pub const FRPC_SOURCE_GITHUB: &str = "github";
 pub const FRPC_SOURCE_GHPROXY: &str = "ghproxy";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub language: String,
     pub theme: String,
@@ -92,19 +92,9 @@ pub struct Settings {
     pub auto_connect: bool,
     pub auto_update: bool,
     pub start_minimized: bool,
-    #[serde(default = "default_frpc_source")]
     pub frpc_source: String,
     /// Restart frpc automatically 5 seconds after it drops unexpectedly.
-    #[serde(default = "default_true")]
     pub auto_reconnect: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_frpc_source() -> String {
-    FRPC_SOURCE_GHPROXY.to_string()
 }
 
 impl Default for Settings {
@@ -117,7 +107,7 @@ impl Default for Settings {
             auto_connect: false,
             auto_update: true,
             start_minimized: false,
-            frpc_source: default_frpc_source(),
+            frpc_source: FRPC_SOURCE_GHPROXY.into(),
             auto_reconnect: true,
         }
     }
@@ -174,11 +164,5 @@ pub struct DownloadProgress {
 }
 
 pub const STATUS_STOPPED: &str = "stopped";
-/// Reserved for future transitional states; the UI already has labels for them.
-#[allow(dead_code)]
-pub const STATUS_STARTING: &str = "starting";
 pub const STATUS_RUNNING: &str = "running";
-pub const STATUS_STOPPING: &str = "stopping";
 pub const STATUS_ERROR: &str = "error";
-#[allow(dead_code)]
-pub const STATUS_INSTALLING: &str = "installing";

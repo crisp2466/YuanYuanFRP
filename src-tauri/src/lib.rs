@@ -13,6 +13,7 @@ pub mod uninstall;
 mod update;
 mod validation;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -20,7 +21,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Manager, WindowEvent};
 
 use app::App;
-use types::{DownloadProgress, STATUS_RUNNING};
 
 /// Decodes the app logo compiled into the binary. Frameless windows do not pick
 /// up the exe's icon resource reliably, so the window and tray icons must be
@@ -32,51 +32,59 @@ fn app_icon() -> tauri::image::Image<'static> {
         .expect("embedded app icon must be a valid PNG")
 }
 
-fn config_dir() -> std::path::PathBuf {
-    let root = dirs::config_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    let target = root.join("cn.yuanyuan.frp");
-    let legacy = root.join("YuanYuanFRP");
-
-    // Tauri's NSIS uninstaller deletes `$APPDATA\<bundle id>` when the user
-    // checks "Delete app data". Earlier builds used a custom folder name, so
-    // the checkbox never touched our config. Move existing data to the
-    // standard location to make that option actually work.
-    if !target.exists() && legacy.exists() {
-        if std::fs::rename(&legacy, &target).is_err() {
-            copy_tree(&legacy, &target);
-        }
+fn config_dir(target: PathBuf) -> (PathBuf, Option<String>) {
+    let legacy = target.with_file_name("YuanYuanFRP");
+    if target.exists() || !legacy.is_dir() {
+        return (target, None);
     }
-    let _ = std::fs::create_dir_all(&target);
-    target
-}
 
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
-    if std::fs::create_dir_all(to).is_err() {
-        return;
-    }
-    if let Ok(entries) = std::fs::read_dir(from) {
-        for entry in entries.flatten() {
-            let src = entry.path();
-            let dst = to.join(entry.file_name());
-            if src.is_dir() {
-                copy_tree(&src, &dst);
-            } else {
-                let _ = std::fs::copy(&src, &dst);
-            }
-        }
+    match migrate_config(&legacy, &target) {
+        Ok(()) => (target, None),
+        Err(err) => (
+            legacy,
+            Some(format!("无法迁移配置，继续使用原配置目录：{err}")),
+        ),
     }
 }
 
-fn app_dir() -> std::path::PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
+fn migrate_config(legacy: &Path, target: &Path) -> std::io::Result<()> {
+    // A rename keeps the whole directory together. If we have to copy, publish
+    // the replacement directory only after every file has been copied.
+    if std::fs::rename(legacy, target).is_ok() {
+        return Ok(());
+    }
+    let staging = target.with_file_name(format!(".yuanyuanfrp-migration-{}", id::new_id()));
+    std::fs::create_dir(&staging)?;
+    let result = copy_config(legacy, &staging).and_then(|()| std::fs::rename(&staging, target));
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(staging);
+    }
+    result
+}
+
+fn copy_config(from: &Path, to: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let destination = to.join(entry.file_name());
+        if kind.is_dir() {
+            std::fs::create_dir(&destination)?;
+            copy_config(&entry.path(), &destination)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), destination)?;
+        } else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "旧配置目录包含无法迁移的文件",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn run() {
+    let minimized = std::env::args_os().any(|arg| arg == "--minimized");
     tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -84,8 +92,15 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
-        .setup(|app| {
-            let state = Arc::new(App::new(config_dir(), app_dir()));
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let (config_dir, migration_warning) = config_dir(app.path().app_config_dir()?);
+            let exe = std::env::current_exe()?;
+            let app_dir = exe.parent().ok_or("找不到应用安装目录")?;
+            let state = Arc::new(App::new(config_dir, app_dir));
+            if let Some(warning) = migration_warning {
+                state.logs.add_with_level("warning", &warning);
+            }
             app.manage(state.clone());
 
             let settings = tauri::async_runtime::block_on(async {
@@ -96,7 +111,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 // Taskbar / Alt-Tab icon for the frameless window.
                 let _ = window.set_icon(app_icon());
-                if !settings.start_minimized {
+                if !minimized && !settings.start_minimized {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
@@ -111,9 +126,21 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // Closing hides to the tray; the process keeps running.
                 api.prevent_close();
-                let _ = window.hide();
+                let window = window.clone();
+                let state = window.state::<Arc<App>>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let close_to_tray = state.store.lock().await.settings().close_to_tray;
+                    if close_to_tray {
+                        if let Err(err) = window.hide() {
+                            state
+                                .logs
+                                .add_with_level("error", &format!("隐藏窗口失败：{err}"));
+                        }
+                    } else {
+                        let _ = state.shutdown(window.app_handle()).await;
+                    }
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -194,26 +221,21 @@ async fn handle_tray_action(app: &tauri::AppHandle, action: &str) {
         "show" => {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
+                let _ = window.unminimize();
                 let _ = window.set_focus();
             }
         }
         "start" => {
-            let _ = state.start_active().await;
-            state.emit_state(app).await;
+            let _ = state.start(app, false).await;
         }
         "stop" => {
-            state.mark_user_stopped();
-            let _ = state.runner.stop().await;
-            state.refresh_runtime().await;
-            state.emit_state(app).await;
+            let _ = state.stop(app).await;
         }
         "restart" => {
-            let _ = state.restart_active().await;
-            state.emit_state(app).await;
+            let _ = state.start(app, true).await;
         }
         "quit" => {
-            let _ = state.runner.stop().await;
-            app.exit(0);
+            let _ = state.shutdown(app).await;
         }
         _ => {}
     }
@@ -240,12 +262,7 @@ fn spawn_process_monitor(app: tauri::AppHandle, state: Arc<App>) {
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(1000));
         loop {
             ticker.tick().await;
-            if state.runner.check_exit().await {
-                state.refresh_runtime().await;
-                state.emit_state(&app).await;
-                // frpc dropped on its own (server unreachable, network change…).
-                state.spawn_auto_reconnect(app.clone());
-            }
+            state.monitor_exit(&app).await;
         }
     });
 }
@@ -253,45 +270,6 @@ fn spawn_process_monitor(app: tauri::AppHandle, state: Arc<App>) {
 /// Startup work: initial state, optional frpc auto-install, optional connect.
 fn spawn_startup_tasks(app: tauri::AppHandle, state: Arc<App>) {
     tauri::async_runtime::spawn(async move {
-        // Publish the initial runtime snapshot.
-        state.refresh_runtime().await;
-        state.emit_state(&app).await;
-
-        let settings = {
-            let store = state.store.lock().await;
-            store.settings().clone()
-        };
-
-        if settings.auto_update {
-            let needs_install = {
-                let updater = state.updater.lock().await;
-                !updater.is_installed()
-            };
-            if needs_install && state.runner.status().await != STATUS_RUNNING {
-                if let Err(err) = state.spawn_install(app.clone()) {
-                    let _ = app.emit(
-                        "update:progress",
-                        DownloadProgress {
-                            active: false,
-                            stage: "error".into(),
-                            error: err,
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
-        }
-
-        if settings.auto_connect {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let has_active = {
-                let store = state.store.lock().await;
-                store.active_profile().is_some()
-            };
-            if has_active {
-                let _ = state.start_active().await;
-                state.emit_state(&app).await;
-            }
-        }
+        state.startup(&app).await;
     });
 }
