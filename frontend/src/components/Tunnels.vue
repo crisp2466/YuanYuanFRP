@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { NButton, NPopconfirm, NTag, NEmpty, NSwitch } from "naive-ui";
+import { NButton, NPopconfirm, NTag, NSwitch } from "naive-ui";
 import { Plus, Pencil, Trash2, Power, FileCode, FolderOpen, Copy } from "lucide-vue-next";
 import { useStore } from "../store";
 import { t } from "../i18n";
-import { isTauriApp } from "../api";
+import { isTauriApp, type Profile } from "../api";
+
+const props = defineProps<{ profile: Profile; running: boolean }>();
 
 const store = useStore();
-const { state, activeProfile } = store;
+const { state } = store;
 
-const proxies = computed(() => activeProfile.value?.proxies ?? []);
+const proxies = computed(() => props.profile.proxies);
 const enabledCount = computed(() => proxies.value.filter((p) => !p.disabled).length);
-const editingLocked = computed(() => state.busy || state.appState?.running);
+const editingLocked = computed(() => state.busy || props.running);
 const canOpenConfig = isTauriApp();
-const publicHost = computed(() => activeProfile.value?.publicHost?.trim() ?? "");
+const publicHost = computed(() => props.profile.publicHost?.trim() ?? "");
 const needsAccessHost = computed(() => !publicHost.value && proxies.value.some(proxy =>
   !proxy.disabled && (proxy.type === "tcp" || proxy.type === "udp"),
 ));
@@ -32,22 +34,22 @@ const accessAddresses = computed(() => new Map(proxies.value.map(proxy => [
 </script>
 
 <template>
-  <div class="section">
+  <section class="section" aria-labelledby="tunnels-title">
     <div class="section-header">
-      <div class="section-title">
+      <h2 id="tunnels-title" class="section-title">
         {{ t("tunnels.list") }}
         <span v-if="proxies.length" class="section-count">
           {{ enabledCount }}/{{ proxies.length }} {{ t("tunnels.enabledSuffix") }}
         </span>
-      </div>
+      </h2>
       <div class="section-actions">
         <n-button
           size="small"
           secondary
           v-if="canOpenConfig"
-          :disabled="!activeProfile || state.busy"
+          :disabled="state.busy"
           :title="t('tunnels.configFileTip')"
-          @click="store.openConfigFile(false)"
+          @click="store.openConfigFile(profile.id)"
         >
           <template #icon><FileCode :size="15" /></template>
           {{ t("tunnels.openConfig") }}
@@ -56,23 +58,22 @@ const accessAddresses = computed(() => new Map(proxies.value.map(proxy => [
           size="small"
           quaternary
           v-if="canOpenConfig"
-          :disabled="!activeProfile || state.busy"
+          :disabled="state.busy"
           :title="t('tunnels.revealConfig')"
           :aria-label="t('tunnels.revealConfig')"
-          @click="store.openConfigFile(true)"
+          @click="store.openConfigFile(profile.id, true)"
         >
           <template #icon><FolderOpen :size="15" /></template>
         </n-button>
-        <n-button size="small" type="primary" :disabled="!activeProfile || editingLocked" @click="store.openProxyNew(activeProfile?.id ?? '')">
+        <n-button size="small" type="primary" :disabled="editingLocked" @click="store.openProxyNew(profile.id)">
           <template #icon><Plus :size="16" /></template>
           {{ t("tunnels.add") }}
         </n-button>
       </div>
     </div>
 
-    <div v-if="!activeProfile" class="table"><n-empty :description="t('dashboard.selectProfile')" style="padding: 40px" /></div>
-    <div v-else-if="proxies.length === 0" class="table"><n-empty :description="t('tunnels.empty')" style="padding: 40px" /></div>
-    <div v-else class="table" role="table" :aria-label="t('tunnels.list')">
+    <p v-if="!proxies.length" class="table empty">{{ t("tunnels.empty") }}</p>
+    <div v-else class="table tunnel-table" role="table" :aria-label="t('tunnels.list')">
       <div class="table-row table-head" role="row">
         <div role="columnheader">{{ t("tunnels.enabled") }}</div>
         <div role="columnheader">{{ t("tunnels.name") }}</div>
@@ -95,7 +96,7 @@ const accessAddresses = computed(() => new Map(proxies.value.map(proxy => [
             :disabled="editingLocked"
             :aria-label="`${t('tunnels.enabled')} ${proxy.name}`"
             :value="!proxy.disabled"
-            @update:value="(v: boolean) => store.toggleProxy(activeProfile!.id, proxy.id, !v)"
+            @update:value="(v: boolean) => store.toggleProxy(profile.id, proxy.id, !v)"
           />
         </div>
         <div class="cell-name" role="cell">
@@ -119,10 +120,10 @@ const accessAddresses = computed(() => new Map(proxies.value.map(proxy => [
           </n-button>
         </div>
         <div role="cell" style="display: flex; gap: 6px">
-          <n-button size="tiny" quaternary :disabled="editingLocked" :aria-label="t('tunnels.edit')" :title="t('tunnels.edit')" @click="store.openProxyEdit(activeProfile!.id, proxy)">
+          <n-button size="tiny" quaternary :disabled="editingLocked" :aria-label="t('tunnels.edit')" :title="t('tunnels.edit')" @click="store.openProxyEdit(profile.id, proxy)">
             <template #icon><Pencil :size="14" /></template>
           </n-button>
-          <n-popconfirm :positive-text="t('common.delete')" :negative-text="t('common.cancel')" @positive-click="store.deleteProxy(activeProfile!.id, proxy.id)">
+          <n-popconfirm :positive-text="t('common.delete')" :negative-text="t('common.cancel')" @positive-click="store.deleteProxy(profile.id, proxy.id)">
             <template #trigger>
               <n-button size="tiny" quaternary :disabled="editingLocked" :aria-label="t('tunnels.delete')" :title="t('tunnels.delete')">
                 <template #icon><Trash2 :size="14" /></template>
@@ -136,16 +137,29 @@ const accessAddresses = computed(() => new Map(proxies.value.map(proxy => [
 
     <div v-if="proxies.length" class="tunnels-hint">
       <Power :size="13" />
-      <span>{{ t(state.appState?.running ? "tunnels.editWhileStopped" : "tunnels.hint") }}</span>
+      <span>{{ t(running ? "tunnels.editWhileStopped" : "tunnels.hint") }}</span>
       <button v-if="needsAccessHost && !editingLocked" type="button" class="text-button"
-        @click="store.openProfileEdit(activeProfile!.id)">
+        @click="store.openProfileEdit(profile.id)">
         {{ t("tunnels.setAccessHost") }}
       </button>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
+.tunnel-table {
+  overflow-x: auto;
+}
+
+.tunnel-table .table-row {
+  grid-template-columns: 47px minmax(70px, 1.35fr) minmax(58px, 0.62fr) minmax(99px, 1.15fr) minmax(70px, 0.65fr) minmax(90px, 1.1fr) 71px;
+  min-width: 580px;
+}
+
+.tunnel-table .table-head > div {
+  white-space: normal;
+}
+
 .access-address {
   display: flex;
   align-items: center;

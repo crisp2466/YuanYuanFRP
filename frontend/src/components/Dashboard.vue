@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { NButton, NProgress } from "naive-ui";
-import { ArrowRight, Download, Plus, RotateCw } from "lucide-vue-next";
+import { ArrowRight, Download, RotateCw } from "lucide-vue-next";
+import type { Profile } from "../api";
 import { useStore } from "../store";
 import { getLanguage, t } from "../i18n";
+import Tunnels from "./Tunnels.vue";
+
+const props = defineProps<{ profile: Profile }>();
 
 const store = useStore();
-const { state, activeProfile, processes, hasRunningProcesses } = store;
+const { state, processes, hasRunningProcesses } = store;
 
 const now = ref(Date.now());
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -20,26 +24,21 @@ onUnmounted(() => {
   if (timer !== undefined) clearInterval(timer);
 });
 
-const status = computed(() => {
-  const process = processes.value.find((item) => item.profileId === activeProfile.value?.id);
-  return process?.reconnecting ? "reconnecting" : state.appState?.status ?? "stopped";
-});
-const running = computed(() => state.appState?.running ?? false);
+const process = computed(() => processes.value.find((item) => item.profileId === props.profile.id));
+const status = computed(() => process.value?.reconnecting ? "reconnecting" : process.value?.status ?? "stopped");
+const running = computed(() => process.value?.running ?? false);
 const runtime = computed(() => state.appState?.runtime);
-const profileCount = computed(() => state.appState?.profiles.length ?? 0);
 const downloadActive = computed(() => state.download?.active ?? false);
 const downloadError = computed(() => state.download?.stage === "error" ? state.download.error : "");
 
 const server = computed(() => {
-  const profile = activeProfile.value;
-  if (!profile) return "";
-  const address = profile.serverAddr;
+  const { serverAddr: address, serverPort } = props.profile;
   const host = address.includes(":") && !address.startsWith("[") ? "[" + address + "]" : address;
-  return host + ":" + profile.serverPort;
+  return host + ":" + serverPort;
 });
 
 const duration = computed(() => {
-  const startedAt = runtime.value?.startedAt;
+  const startedAt = process.value?.startedAt;
   if (!startedAt || !running.value) return "—";
   const elapsed = Math.floor((now.value - Date.parse(startedAt)) / 1000);
   if (!Number.isFinite(elapsed)) return "—";
@@ -51,10 +50,10 @@ const duration = computed(() => {
   ].map((value) => String(value).padStart(2, "0")).join(":");
 });
 
-const activeTunnels = computed(() => activeProfile.value?.proxies.filter((proxy) => !proxy.disabled).length ?? 0);
+const activeTunnels = computed(() => props.profile.proxies.filter((proxy) => !proxy.disabled).length);
 const latestLogs = computed(() => {
   const formatter = new Intl.DateTimeFormat(getLanguage(), { timeStyle: "medium", hourCycle: "h23" });
-  return state.logs.slice(-5).reverse().map((log) => {
+  return state.logs.filter((log) => log.profileId === props.profile.id).slice(-5).reverse().map((log) => {
     const date = Date.parse(log.time);
     return { ...log, localTime: Number.isFinite(date) ? formatter.format(date) : log.time };
   });
@@ -74,18 +73,17 @@ const downloadLabel = computed(() => {
 
 <template>
   <div class="dashboard">
-    <section class="connection-panel" aria-labelledby="connection-title" :aria-busy="!state.loaded">
-      <div v-if="state.loaded" class="connection-main">
+    <section class="connection-panel" aria-labelledby="connection-title">
+      <div class="connection-main">
         <div class="connection-copy">
-          <div v-if="activeProfile" class="connection-status" :class="status" role="status">
+          <div class="connection-status" :class="status" role="status">
             <span class="status-dot" :class="status" aria-hidden="true"></span>
             {{ t("dashboard.status." + status) }}
           </div>
-          <h2 id="connection-title">{{ activeProfile?.name || t("dashboard.noActive") }}</h2>
-          <p v-if="activeProfile" class="connection-endpoint">{{ server }}</p>
-          <p v-else-if="profileCount" class="connection-instruction">{{ t("dashboard.selectProfile") }}</p>
+          <h2 id="connection-title">{{ profile.name }}</h2>
+          <p class="connection-endpoint">{{ server }}</p>
         </div>
-        <div v-if="activeProfile" class="connection-actions">
+        <div class="connection-actions">
           <n-button
             v-if="running"
             size="small"
@@ -93,7 +91,7 @@ const downloadLabel = computed(() => {
             :title="t('dashboard.restart')"
             :aria-label="t('dashboard.restart')"
             :disabled="state.busy || downloadActive"
-            @click="store.restart()"
+            @click="store.restart(profile.id)"
           >
             <template #icon><RotateCw :size="15" aria-hidden="true" /></template>
             {{ t("dashboard.restart") }}
@@ -103,7 +101,7 @@ const downloadLabel = computed(() => {
             size="small"
             type="primary"
             :disabled="state.busy"
-            @click="store.stop()"
+            @click="store.stop(profile.id)"
           >
             {{ t("dashboard.stop") }}
           </n-button>
@@ -113,20 +111,16 @@ const downloadLabel = computed(() => {
             type="primary"
             :disabled="state.busy || downloadActive || !runtime?.installed"
             :title="runtime?.installed ? undefined : t('dashboard.notInstalled')"
-            @click="store.start()"
+            @click="store.start(profile.id)"
           >
             {{ t("dashboard.start") }}
           </n-button>
         </div>
-        <n-button v-else-if="!profileCount" size="small" type="primary" :disabled="state.busy" @click="store.openProfileNew">
-          <template #icon><Plus :size="16" aria-hidden="true" /></template>
-          {{ t("profiles.add") }}
-        </n-button>
       </div>
-      <dl v-if="activeProfile" class="connection-metrics">
+      <dl class="connection-metrics">
         <div>
           <dt>{{ t("dashboard.proxies") }}</dt>
-          <dd>{{ activeTunnels }}<span v-if="activeTunnels !== activeProfile.proxies.length"> / {{ activeProfile.proxies.length }}</span></dd>
+          <dd>{{ activeTunnels }}<span v-if="activeTunnels !== profile.proxies.length"> / {{ profile.proxies.length }}</span></dd>
         </div>
         <div>
           <dt>{{ t("dashboard.uptime") }}</dt>
@@ -134,7 +128,7 @@ const downloadLabel = computed(() => {
         </div>
         <div>
           <dt>{{ t("dashboard.pid") }}</dt>
-          <dd>{{ runtime?.pid || "—" }}</dd>
+          <dd>{{ process?.pid || "—" }}</dd>
         </div>
         <div>
           <dt>frpc</dt>
@@ -180,10 +174,12 @@ const downloadLabel = computed(() => {
       />
     </section>
 
+    <Tunnels :profile="profile" :running="running" />
+
     <section class="activity-section" aria-labelledby="activity-title">
       <div class="section-header">
         <h2 id="activity-title" class="section-title">{{ t("dashboard.recentLogs") }}</h2>
-        <button type="button" class="text-button" @click="store.setView('logs')">
+        <button type="button" class="text-button" @click="store.setView('logs', profile.id)">
           {{ t("dashboard.viewLogs") }}
           <ArrowRight :size="14" aria-hidden="true" />
         </button>

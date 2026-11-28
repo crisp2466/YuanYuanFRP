@@ -4,7 +4,6 @@ import { NConfigProvider, NMessageProvider, darkTheme, type GlobalThemeOverrides
 import TitleBar from "./components/TitleBar.vue";
 import Sidebar from "./components/Sidebar.vue";
 import Dashboard from "./components/Dashboard.vue";
-import Tunnels from "./components/Tunnels.vue";
 import ProcessesView from "./components/ProcessesView.vue";
 import LogsView from "./components/LogsView.vue";
 import SettingsView from "./components/SettingsView.vue";
@@ -15,8 +14,10 @@ import { useStore } from "./store";
 import { t } from "./i18n";
 
 const store = useStore();
-const { state } = store;
-const proxyProfile = computed(() => state.appState?.profiles.find((p) => p.id === state.proxyProfileId) ?? null);
+const { state, profiles, activeProfile } = store;
+const proxyProfile = computed(() => profiles.value.find((p) => p.id === state.proxyProfileId) ?? null);
+const profileCaption = computed(() => state.view === "profile" ? activeProfile.value?.name : undefined);
+const pageKey = computed(() => state.view === "profile" ? `profile:${activeProfile.value?.id ?? ""}` : state.view);
 
 onMounted(() => {
   store.init();
@@ -52,42 +53,30 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => ({
   },
 }));
 
-const topbarTitle = computed(() => {
-  switch (state.view) {
-    case "dashboard":
-      return t("nav.dashboard");
-    case "tunnels":
-      return t("nav.tunnels");
-    case "processes":
-      return t("nav.processes");
-    case "logs":
-      return t("nav.logs");
-    case "settings":
-      return t("nav.settings");
-    default:
-      return t("app.name");
-  }
-});
+const pageTitle = computed(() => t(state.view === "profile" ? "dashboard.title" : `nav.${state.view}`));
+const showPageTitle = computed(() => state.loaded && profiles.value.length > 0
+  && (state.view !== "profile" || activeProfile.value !== null));
 </script>
 
 <template>
   <n-config-provider :theme="isDark ? darkTheme : null" :theme-overrides="themeOverrides">
     <n-message-provider>
       <div class="app-shell">
-        <TitleBar />
+        <TitleBar :caption="profileCaption" />
         <div class="layout">
           <Sidebar />
-          <main class="main">
-            <header class="topbar">
-              <h1 class="topbar-title">{{ topbarTitle }}</h1>
-            </header>
-            <section class="content">
-              <Dashboard v-if="state.view === 'dashboard'" />
-              <Tunnels v-else-if="state.view === 'tunnels'" />
+          <main class="main" :aria-busy="!state.loaded">
+            <h1 v-if="showPageTitle" class="page-title">{{ pageTitle }}</h1>
+            <div v-if="state.loaded" :key="pageKey" class="content">
+              <p v-if="!profiles.length" class="workspace-empty" role="status">{{ t("profiles.empty") }}</p>
+              <template v-else-if="state.view === 'profile'">
+                <Dashboard v-if="activeProfile" :profile="activeProfile" />
+                <p v-else class="workspace-empty" role="status">{{ t("dashboard.selectProfile") }}</p>
+              </template>
               <ProcessesView v-else-if="state.view === 'processes'" />
               <LogsView v-else-if="state.view === 'logs'" />
-              <SettingsView v-else-if="state.view === 'settings'" />
-            </section>
+              <SettingsView v-else />
+            </div>
           </main>
         </div>
       </div>
