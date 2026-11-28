@@ -51,6 +51,15 @@ export interface RuntimeInfo {
   startedAt: string;
 }
 
+export interface ProfileProcess {
+  profileId: string;
+  status: string;
+  running: boolean;
+  reconnecting: boolean;
+  pid: number;
+  startedAt: string;
+}
+
 export interface AppState {
   profiles: Profile[];
   activeProfileId: string;
@@ -58,6 +67,7 @@ export interface AppState {
   status: string;
   settings: Settings;
   runtime: RuntimeInfo;
+  processes: ProfileProcess[];
 }
 
 export interface LogEntry {
@@ -114,6 +124,7 @@ export async function saveProfile(profile: Profile): Promise<Profile> {
 
 export async function deleteProfile(id: string): Promise<void> {
   if (isTauri) return invoke<void>("delete_profile", { id });
+  if (mockStateValue.processes.some((process) => process.profileId === id)) throw new Error("请先停止运行中的配置再删除");
   if (id === mockStateValue.activeProfileId) throw new Error("请先取消选择当前配置");
   mockStateValue.profiles = mockStateValue.profiles.filter((p) => p.id !== id);
 }
@@ -137,37 +148,49 @@ export async function duplicateProfile(id: string): Promise<Profile> {
 
 export async function activateProfile(id: string): Promise<void> {
   if (isTauri) return invoke<void>("activate_profile", { id });
-  if (!id && mockStateValue.running) throw new Error("请先停止 frpc");
   if (id && !mockStateValue.profiles.some((p) => p.id === id)) throw new Error("配置不存在");
-  if (id === mockStateValue.activeProfileId) return;
   mockStateValue.activeProfileId = id;
-  if (mockStateValue.running) await restart();
 }
 
-export async function start(): Promise<void> {
-  if (isTauri) return invoke<void>("start");
-  if (!mockStateValue.activeProfileId) throw new Error("请先选择一个配置");
+let mockNextProcessId = 1000;
+
+export async function start(profileId?: string): Promise<void> {
+  if (isTauri) return invoke<void>("start", { profileId });
+  const id = profileId ?? mockStateValue.activeProfileId;
+  const profile = mockStateValue.profiles.find((item) => item.id === id);
+  if (!profile) throw new Error("请先选择一个配置");
   if (!mockStateValue.runtime.installed) throw new Error("请先安装 frpc");
-  mockStateValue.running = true;
-  mockStateValue.status = "running";
-  mockStateValue.runtime.startedAt = new Date().toISOString();
-  mockStateValue.runtime.pid = 1000;
-  addMockLog("frpc 已启动（预览模式）");
+  if (mockStateValue.processes.some((process) => process.profileId === id)) return;
+  mockStateValue.processes.push({
+    profileId: id,
+    status: "running",
+    running: true,
+    reconnecting: false,
+    startedAt: new Date().toISOString(),
+    pid: ++mockNextProcessId,
+  });
+  addMockLog(`[${profile.name}] frpc 已启动（预览模式）`);
 }
 
-export async function stop(): Promise<void> {
-  if (isTauri) return invoke<void>("stop");
-  if (mockStateValue.running) addMockLog("frpc 已停止（预览模式）");
-  mockStateValue.running = false;
-  mockStateValue.status = "stopped";
-  mockStateValue.runtime.startedAt = "";
-  mockStateValue.runtime.pid = 0;
+export async function stop(profileId?: string): Promise<void> {
+  if (isTauri) return invoke<void>("stop", { profileId });
+  const id = profileId ?? mockStateValue.activeProfileId;
+  if (mockStateValue.processes.some((process) => process.profileId === id)) {
+    const profile = mockStateValue.profiles.find((item) => item.id === id);
+    addMockLog(`[${profile?.name ?? id}] frpc 已停止（预览模式）`);
+  }
+  mockStateValue.processes = mockStateValue.processes.filter((process) => process.profileId !== id);
 }
 
-export async function restart(): Promise<void> {
-  if (isTauri) return invoke<void>("restart");
-  await stop();
-  await start();
+export async function stopAll(): Promise<void> {
+  if (isTauri) return invoke<void>("stop_all");
+  for (const process of mockStateValue.processes) await stop(process.profileId);
+}
+
+export async function restart(profileId?: string): Promise<void> {
+  if (isTauri) return invoke<void>("restart", { profileId });
+  await stop(profileId);
+  await start(profileId);
 }
 
 export async function getLogs(): Promise<LogEntry[]> {
@@ -198,7 +221,7 @@ export async function checkForUpdate(): Promise<RuntimeInfo> {
 
 export async function installUpdate(): Promise<void> {
   if (isTauri) return invoke<void>("install_update");
-  if (mockStateValue.running) throw new Error("请先停止 frpc 再更新");
+  if (mockStateValue.processes.length) throw new Error("请先停止全部 frpc 进程再更新");
   mockStateValue.runtime = {
     ...mockStateValue.runtime,
     installed: true,
@@ -326,6 +349,7 @@ const mockStateValue: AppState = {
     frpcSource: "ghproxy",
     autoReconnect: true,
   },
+  processes: [],
   runtime: {
     installed: false,
     version: "",
@@ -338,13 +362,23 @@ const mockStateValue: AppState = {
 };
 
 function mockState(): AppState {
-  return JSON.parse(JSON.stringify(mockStateValue));
+  const process = mockStateValue.processes.find((item) => item.profileId === mockStateValue.activeProfileId);
+  return JSON.parse(JSON.stringify({
+    ...mockStateValue,
+    running: process?.running ?? false,
+    status: process?.status ?? "stopped",
+    runtime: {
+      ...mockStateValue.runtime,
+      pid: process?.pid ?? 0,
+      startedAt: process?.startedAt ?? "",
+    },
+  }));
 }
 
 let mockNextProfileId = 0;
 
 function saveMockProfile(profile: Profile): Profile {
-  if (mockStateValue.running && profile.id === mockStateValue.activeProfileId) {
+  if (mockStateValue.processes.some((process) => process.profileId === profile.id)) {
     throw new Error("请先停止运行中的配置再修改");
   }
   const [issue] = validateMockProfile(profile);

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 import {
+  Activity,
   CircleMinus,
   Copy,
   Ellipsis,
@@ -17,13 +18,14 @@ import { useStore, type View } from "../store";
 import { t } from "../i18n";
 
 const store = useStore();
-const { state, activeProfile } = store;
+const { state, activeProfile, processes } = store;
 const profiles = computed(() => state.appState?.profiles ?? []);
 const menuProfileId = ref("");
 const addProfileButton = ref<HTMLButtonElement | null>(null);
 const pages: { view: View; icon: typeof LayoutDashboard }[] = [
   { view: "dashboard", icon: LayoutDashboard },
   { view: "tunnels", icon: Network },
+  { view: "processes", icon: Activity },
   { view: "logs", icon: ScrollText },
   { view: "settings", icon: Settings },
 ];
@@ -38,7 +40,12 @@ function selected(id: string) {
 }
 
 function profileStatus(id: string) {
-  return selected(id) ? state.appState?.status : undefined;
+  const process = processes.value.find((item) => item.profileId === id);
+  return process?.reconnecting ? "reconnecting" : process?.status ?? (selected(id) ? "stopped" : undefined);
+}
+
+function profileRunning(id: string) {
+  return processes.value.some((process) => process.profileId === id && process.running);
 }
 
 async function showMenu(id: string, open: boolean) {
@@ -165,8 +172,8 @@ async function deleteProfile(id: string) {
               <button
                 type="button"
                 class="menu-button"
-                :title="selected(profile.id) && state.appState?.running ? t('profiles.stopBeforeEditing') : undefined"
-                :disabled="state.busy || (selected(profile.id) && state.appState?.running)"
+                :title="profileRunning(profile.id) ? t('profiles.stopBeforeEditing') : undefined"
+                :disabled="state.busy || profileRunning(profile.id)"
                 @click="runAction(profile.id, () => store.openProfileEdit(profile.id))"
               >
                 <Pencil :size="15" aria-hidden="true" /> {{ t("common.edit") }}
@@ -180,7 +187,7 @@ async function deleteProfile(id: string) {
                 <Copy :size="15" aria-hidden="true" /> {{ t("common.duplicate") }}
               </button>
               <button
-                v-if="selected(profile.id) && !state.appState?.running"
+                v-if="selected(profile.id)"
                 type="button"
                 class="menu-button"
                 :disabled="state.busy"
@@ -202,7 +209,7 @@ async function deleteProfile(id: string) {
                     type="button"
                     class="menu-button menu-button-danger"
                     :title="selected(profile.id) ? t('profiles.deselectBeforeDeleting') : undefined"
-                    :disabled="state.busy || selected(profile.id)"
+                    :disabled="state.busy || selected(profile.id) || profileRunning(profile.id)"
                   >
                     <Trash2 :size="15" aria-hidden="true" /> {{ t("common.delete") }}
                   </button>

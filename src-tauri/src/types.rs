@@ -125,6 +125,17 @@ pub struct RuntimeInfo {
     pub started_at: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileProcess {
+    pub profile_id: String,
+    pub status: String,
+    pub running: bool,
+    pub reconnecting: bool,
+    pub pid: i32,
+    pub started_at: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
@@ -134,6 +145,8 @@ pub struct AppState {
     pub status: String,
     pub settings: Settings,
     pub runtime: RuntimeInfo,
+    #[serde(default)]
+    pub processes: Vec<ProfileProcess>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

@@ -24,7 +24,6 @@ pub struct RunnerSnapshot {
     pub status: String,
     pub pid: i32,
     pub started_at: String,
-    pub profile_id: String,
     pub has_child: bool,
 }
 
@@ -34,7 +33,6 @@ impl RunnerSnapshot {
             status: status.into(),
             pid: 0,
             started_at: String::new(),
-            profile_id: String::new(),
             has_child: false,
         }
     }
@@ -46,6 +44,7 @@ struct Inner {
     job: Option<OwnedHandle>,
     snapshot: RunnerSnapshot,
     exit_check_failed: bool,
+    profile_name: Arc<str>,
 }
 
 impl Inner {
@@ -57,6 +56,7 @@ impl Inner {
         }
         self.snapshot = RunnerSnapshot::idle(status);
         self.exit_check_failed = false;
+        self.profile_name = Arc::from("");
     }
 }
 
@@ -74,6 +74,7 @@ impl Runner {
                 job: None,
                 snapshot: RunnerSnapshot::idle(STATUS_STOPPED),
                 exit_check_failed: false,
+                profile_name: Arc::from(""),
             }),
             logs,
         }
@@ -127,20 +128,26 @@ impl Runner {
             status: STATUS_RUNNING.into(),
             pid,
             started_at: now_rfc3339(),
-            profile_id: profile.id.clone(),
             has_child: true,
         };
         let token: Arc<str> = profile.token.as_str().into();
+        let name: Arc<str> = profile.name.as_str().into();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
         #[cfg(windows)]
         if let Err(error) = windows_job::attach(&job, &child) {
             if let Some(stdout) = stdout {
-                spawn_reader(stdout, self.logs.clone(), token.clone(), false);
+                spawn_reader(
+                    stdout,
+                    self.logs.clone(),
+                    token.clone(),
+                    false,
+                    name.clone(),
+                );
             }
             if let Some(stderr) = stderr {
-                spawn_reader(stderr, self.logs.clone(), token, true);
+                spawn_reader(stderr, self.logs.clone(), token, true, name.clone());
             }
             let message = format!("无法管理 frpc 进程组（PID {pid}）：{error}");
             inner.clear_child(STATUS_ERROR);
@@ -149,6 +156,7 @@ impl Runner {
                 Err(cleanup) => {
                     inner.child = Some(child);
                     inner.snapshot = snapshot;
+                    inner.profile_name = name;
                     Err(format!("{message}。{cleanup}"))
                 }
             };
@@ -160,13 +168,20 @@ impl Runner {
             inner.job = Some(job);
         }
         inner.snapshot = snapshot;
+        inner.profile_name = name.clone();
         self.logs
-            .add_with_level("info", &format!("frpc 进程已启动（PID {pid}）"));
+            .add_with_level("info", &format!("[{name}] frpc 进程已启动（PID {pid}）"));
         if let Some(stdout) = stdout {
-            spawn_reader(stdout, self.logs.clone(), token.clone(), false);
+            spawn_reader(
+                stdout,
+                self.logs.clone(),
+                token.clone(),
+                false,
+                name.clone(),
+            );
         }
         if let Some(stderr) = stderr {
-            spawn_reader(stderr, self.logs.clone(), token, true);
+            spawn_reader(stderr, self.logs.clone(), token, true, name.clone());
         }
         Ok(())
     }
@@ -182,9 +197,10 @@ impl Runner {
         // Keep ownership if the wait fails or is cancelled. The monitor can
         // still observe the process, and another start cannot replace it.
         terminate_child(child, pid).await?;
+        let name = inner.profile_name.clone();
         inner.clear_child(STATUS_STOPPED);
         self.logs
-            .add_with_level("info", &format!("frpc 进程已停止（PID {pid}）"));
+            .add_with_level("info", &format!("[{name}] frpc 进程已停止（PID {pid}）"));
         Ok(())
     }
 
@@ -220,9 +236,12 @@ impl Runner {
         } else {
             (STATUS_ERROR, "error")
         };
+        let name = inner.profile_name.clone();
         inner.clear_child(state);
-        self.logs
-            .add_with_level(level, &format!("frpc 进程自行退出（PID {pid}，{status}）"));
+        self.logs.add_with_level(
+            level,
+            &format!("[{name}] frpc 进程自行退出（PID {pid}，{status}）"),
+        );
         Ok(true)
     }
 }
@@ -295,16 +314,27 @@ mod windows_job {
     }
 }
 
-fn spawn_reader<R>(reader: R, logs: Arc<LogHub>, token: Arc<str>, is_stderr: bool)
-where
+fn spawn_reader<R>(
+    reader: R,
+    logs: Arc<LogHub>,
+    token: Arc<str>,
+    is_stderr: bool,
+    profile_name: Arc<str>,
+) where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        read_output(reader, &logs, &token, is_stderr).await;
+        read_output(reader, &logs, &token, is_stderr, &profile_name).await;
     });
 }
 
-async fn read_output<R: AsyncRead + Unpin>(reader: R, logs: &LogHub, token: &str, is_stderr: bool) {
+async fn read_output<R: AsyncRead + Unpin>(
+    reader: R,
+    logs: &LogHub,
+    token: &str,
+    is_stderr: bool,
+    profile_name: &str,
+) {
     let stream = if is_stderr { "stderr" } else { "stdout" };
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
@@ -337,7 +367,12 @@ async fn read_output<R: AsyncRead + Unpin>(reader: R, logs: &LogHub, token: &str
                     &format!("frpc {stream} 的一条输出超过 16 KiB，已省略"),
                 );
             } else if !line.is_empty() {
-                logs.add_frpc_line(&String::from_utf8_lossy(&line), token, is_stderr);
+                logs.add_frpc_line(
+                    &String::from_utf8_lossy(&line),
+                    token,
+                    is_stderr,
+                    profile_name,
+                );
             }
             line.clear();
             oversized = false;
@@ -382,7 +417,7 @@ mod tests {
         let mut output = b"first\r\nbad \xff encoding\n".to_vec();
         output.extend(std::iter::repeat(b'x').take(MAX_OUTPUT_LINE_BYTES + 1));
         output.extend_from_slice(b"\nlast");
-        read_output(output.as_slice(), &logs, "", false).await;
+        read_output(output.as_slice(), &logs, "", false, "").await;
 
         let entries = logs.history();
         assert_eq!(entries.len(), 4);
@@ -414,7 +449,6 @@ mod tests {
         assert!(running.has_child);
         assert_eq!(running.status, STATUS_RUNNING);
         assert!(running.pid > 0);
-        assert_eq!(running.profile_id, profile.id);
         assert_eq!(logs.history().len(), 1);
 
         runner.stop().await.unwrap();
@@ -422,7 +456,6 @@ mod tests {
         assert!(!stopped.has_child);
         assert_eq!(stopped.status, STATUS_STOPPED);
         assert_eq!(stopped.pid, 0);
-        assert!(stopped.profile_id.is_empty());
         assert!(stopped.started_at.is_empty());
     }
 

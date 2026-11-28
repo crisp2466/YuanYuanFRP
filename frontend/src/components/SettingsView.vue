@@ -8,7 +8,7 @@ import { t } from "../i18n";
 import * as api from "../api";
 
 const store = useStore();
-const { state } = store;
+const { state, hasRunningProcesses } = store;
 
 const form = ref<api.Settings | null>(null);
 const appVersion = ref("");
@@ -170,7 +170,7 @@ function save() {
                 size="small"
                 type="primary"
                 :loading="state.busy"
-                :disabled="!state.appState?.runtime.updateAvailable || state.download?.active || state.appState?.running"
+                :disabled="!state.appState?.runtime.updateAvailable || state.download?.active || hasRunningProcesses"
                 @click="store.installUpdate"
               >
                 <template #icon><Download :size="14" /></template>

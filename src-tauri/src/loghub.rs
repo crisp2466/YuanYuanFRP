@@ -43,9 +43,15 @@ impl LogHub {
         self.append(level, sanitize(line));
     }
 
-    pub fn add_frpc_line(&self, line: &str, token: &str, is_stderr: bool) {
+    pub fn add_frpc_line(&self, line: &str, token: &str, is_stderr: bool, profile: &str) {
         let mut line = sanitize(line);
+        if line.trim().is_empty() {
+            return;
+        }
         let level = frpc_level(&line, is_stderr);
+        if !profile.is_empty() {
+            line = format!("[{}] {line}", sanitize(profile));
+        }
         if !token.is_empty() {
             // Match the token in the same display form as the incoming line.
             let display_token = sanitize(token);
@@ -257,11 +263,12 @@ mod tests {
             "2026-11-28 12:34:56.789 \u{1b}[32m[I]\u{1b}[m [service.go:11] error warning [E]",
             "",
             true,
+            "",
         );
-        logs.add_frpc_line("2026/11/28 12:34:57 [E] a failure", "", false);
-        logs.add_frpc_line("[D] retry", "", false);
-        logs.add_frpc_line("frpc could not open the configuration", "", true);
-        logs.add_frpc_line("the error counter resets", "", false);
+        logs.add_frpc_line("2026/11/28 12:34:57 [E] a failure", "", false, "");
+        logs.add_frpc_line("[D] retry", "", false, "");
+        logs.add_frpc_line("frpc could not open the configuration", "", true, "");
+        logs.add_frpc_line("the error counter resets", "", false, "");
         logs.add_with_level("error", "installation failed");
 
         let batch = logs.take_batch();
@@ -282,11 +289,12 @@ mod tests {
             ),
             "test token",
             false,
+            "Office",
         );
         logs.add_with_level("info", "\u{1b}[0m\t\r\n");
         let history = logs.history();
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0].message, "link [REDACTED]  second line");
+        assert_eq!(history[0].message, "[Office] link [REDACTED]  second line");
     }
 
     #[test]

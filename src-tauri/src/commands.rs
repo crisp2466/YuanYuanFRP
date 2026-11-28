@@ -10,7 +10,6 @@ use crate::validation::validate_profile as validate_config;
 
 #[tauri::command]
 pub async fn get_state(state: State<'_, Arc<App>>) -> Result<AppState, String> {
-    let _operation = state.operations.lock().await;
     Ok(state.snapshot().await)
 }
 
@@ -20,9 +19,8 @@ pub async fn save_profile(
     app: AppHandle,
     profile: Profile,
 ) -> Result<Profile, String> {
-    let _operation = state.operations.lock().await;
-    let process = state.runner.snapshot().await;
-    if process.has_child && process.profile_id == profile.id {
+    let operation = state.operations.lock().await;
+    if operation.has_child(&profile.id).await {
         return Err("请先停止运行中的配置再修改".into());
     }
 
@@ -30,7 +28,7 @@ pub async fn save_profile(
         let mut store = state.store.lock().await;
         store.save_profile(profile)?
     };
-    state.emit_state(&app).await;
+    state.emit_state(&app, &operation).await;
     Ok(saved)
 }
 
@@ -40,16 +38,16 @@ pub async fn delete_profile(
     app: AppHandle,
     id: String,
 ) -> Result<(), String> {
-    let _operation = state.operations.lock().await;
-    let process = state.runner.snapshot().await;
-    if process.has_child && process.profile_id == id {
+    let mut operation = state.operations.lock().await;
+    if operation.has_child(&id).await {
         return Err("请先停止运行中的配置再删除".into());
     }
     {
         let mut store = state.store.lock().await;
         store.delete_profile(&id)?;
     }
-    state.emit_state(&app).await;
+    operation.forget_profile(&id);
+    state.emit_state(&app, &operation).await;
     Ok(())
 }
 
@@ -59,12 +57,12 @@ pub async fn duplicate_profile(
     app: AppHandle,
     id: String,
 ) -> Result<Profile, String> {
-    let _operation = state.operations.lock().await;
+    let operation = state.operations.lock().await;
     let clone = {
         let mut store = state.store.lock().await;
         store.duplicate_profile(&id)?
     };
-    state.emit_state(&app).await;
+    state.emit_state(&app, &operation).await;
     Ok(clone)
 }
 
@@ -78,18 +76,35 @@ pub async fn activate_profile(
 }
 
 #[tauri::command]
-pub async fn start(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
-    state.start(&app, false).await
+pub async fn start(
+    state: State<'_, Arc<App>>,
+    app: AppHandle,
+    profile_id: Option<String>,
+) -> Result<(), String> {
+    state.start(&app, profile_id.as_deref(), false).await
 }
 
 #[tauri::command]
-pub async fn stop(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
-    state.stop(&app).await
+pub async fn stop(
+    state: State<'_, Arc<App>>,
+    app: AppHandle,
+    profile_id: Option<String>,
+) -> Result<(), String> {
+    state.stop(&app, profile_id.as_deref()).await
 }
 
 #[tauri::command]
-pub async fn restart(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
-    state.start(&app, true).await
+pub async fn stop_all(state: State<'_, Arc<App>>, app: AppHandle) -> Result<(), String> {
+    state.stop_all(&app).await
+}
+
+#[tauri::command]
+pub async fn restart(
+    state: State<'_, Arc<App>>,
+    app: AppHandle,
+    profile_id: Option<String>,
+) -> Result<(), String> {
+    state.start(&app, profile_id.as_deref(), true).await
 }
 
 #[tauri::command]

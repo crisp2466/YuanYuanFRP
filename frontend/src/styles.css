@@ -337,6 +337,7 @@ button:disabled {
 
 .status-dot.starting,
 .status-dot.stopping,
+.status-dot.reconnecting,
 .status-dot.installing {
   background: var(--yy-warning);
 }
@@ -461,6 +462,10 @@ button:disabled {
 
 .connection-status.error {
   color: var(--yy-danger);
+}
+
+.connection-status.reconnecting {
+  color: var(--yy-warning);
 }
 
 .connection-endpoint,

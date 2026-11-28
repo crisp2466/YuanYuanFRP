@@ -151,6 +151,7 @@ pub fn run() {
             commands::activate_profile,
             commands::start,
             commands::stop,
+            commands::stop_all,
             commands::restart,
             commands::get_logs,
             commands::clear_logs,
@@ -169,13 +170,17 @@ pub fn run() {
 
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
-    let start = MenuItem::with_id(app, "start", "启动", true, None::<&str>)?;
-    let stop = MenuItem::with_id(app, "stop", "停止", true, None::<&str>)?;
-    let restart = MenuItem::with_id(app, "restart", "重启", true, None::<&str>)?;
+    let start = MenuItem::with_id(app, "start", "启动当前配置", true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, "stop", "停止当前配置", true, None::<&str>)?;
+    let restart = MenuItem::with_id(app, "restart", "重启当前配置", true, None::<&str>)?;
+    let stop_all = MenuItem::with_id(app, "stop-all", "停止全部进程", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
 
-    let menu = Menu::with_items(app, &[&show, &sep, &start, &stop, &restart, &sep, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &sep, &start, &stop, &restart, &stop_all, &sep, &quit],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .tooltip("YuanYuanFRP")
@@ -226,13 +231,16 @@ async fn handle_tray_action(app: &tauri::AppHandle, action: &str) {
             }
         }
         "start" => {
-            let _ = state.start(app, false).await;
+            let _ = state.start(app, None, false).await;
         }
         "stop" => {
-            let _ = state.stop(app).await;
+            let _ = state.stop(app, None).await;
         }
         "restart" => {
-            let _ = state.start(app, true).await;
+            let _ = state.start(app, None, true).await;
+        }
+        "stop-all" => {
+            let _ = state.stop_all(app).await;
         }
         "quit" => {
             let _ = state.shutdown(app).await;
