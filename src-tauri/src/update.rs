@@ -9,12 +9,14 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::types::{
-    DownloadProgress, RuntimeInfo, FRPC_SOURCE_GHFAST, FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GITHUB,
+    AppUpdateProgress, DownloadProgress, RuntimeInfo, FRPC_SOURCE_GHFAST, FRPC_SOURCE_GHPROXY,
+    FRPC_SOURCE_GITHUB,
 };
 
 const REPO_API: &str = "https://api.github.com/repos/fatedier/frp/releases/latest";
 const RELEASES_API: &str = "https://api.github.com/repos/fatedier/frp/releases?per_page=15";
 const APP_RELEASE_API: &str = "https://api.github.com/repos/paeardog/YuanYuanFRP/releases/latest";
+const APP_RELEASE_DOWNLOADS: &str = "https://github.com/paeardog/YuanYuanFRP/releases/download";
 pub const APP_RELEASES_PAGE: &str = "https://github.com/paeardog/YuanYuanFRP/releases";
 const RELEASE_DOWNLOADS: &str = "https://github.com/fatedier/frp/releases/download";
 const CHECKSUM_FILE: &str = "frp_sha256_checksums.txt";
@@ -60,8 +62,18 @@ pub struct AppReleaseCheck {
     update_available: bool,
 }
 
+pub struct AppUpdatePackage {
+    pub dir: PathBuf,
+    pub installer: PathBuf,
+}
+
 pub async fn check_app_release(current_version: &str) -> Result<AppReleaseCheck, String> {
-    let response = http_client()?
+    let release = fetch_app_release(&http_client()?).await?;
+    app_release_check(current_version, release.as_ref().map(|release| release.version()))
+}
+
+async fn fetch_app_release(client: &reqwest::Client) -> Result<Option<Release>, String> {
+    let response = client
         .get(APP_RELEASE_API)
         .header("Accept", "application/vnd.github+json")
         .timeout(METADATA_TIMEOUT)
@@ -70,7 +82,7 @@ pub async fn check_app_release(current_version: &str) -> Result<AppReleaseCheck,
         .map_err(request_error)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         // GitHub returns 404 when the public repository has no stable release.
-        return app_release_check(current_version, None);
+        return Ok(None);
     }
     let release: Release = response
         .error_for_status()
@@ -78,7 +90,7 @@ pub async fn check_app_release(current_version: &str) -> Result<AppReleaseCheck,
         .json()
         .await
         .map_err(request_error)?;
-    app_release_check(current_version, Some(release.version()))
+    Ok(Some(release))
 }
 
 fn app_release_check(
@@ -96,6 +108,88 @@ fn app_release_check(
         latest_version: latest_version.map(str::to_owned),
         update_available,
     })
+}
+
+pub fn cleanup_app_updates(temp_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(temp_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("app-update-") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn app_installer_name(version: &str) -> String {
+    format!("YuanYuanFRP-Setup-{version}.exe")
+}
+
+fn app_asset_digest(asset: &Asset) -> Result<[u8; 32], String> {
+    asset
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .and_then(parse_digest)
+        .ok_or_else(|| format!("{} 缺少有效的 SHA-256 校验信息", asset.name))
+}
+
+pub async fn download_app_update<F>(
+    current_version: &str,
+    temp_root: &Path,
+    progress: F,
+) -> Result<AppUpdatePackage, String>
+where
+    F: Fn(AppUpdateProgress) + Send + Sync,
+{
+    let release = fetch_app_release(&http_client()?)
+        .await?
+        .ok_or_else(|| "GitHub 上还没有正式发行版".to_string())?;
+    let version = release.version();
+    let latest = version_parts(version).ok_or("GitHub 发行标签没有有效的版本号")?;
+    let current = version_parts(current_version).ok_or("当前应用版本号无效")?;
+    if latest <= current {
+        return Err("当前已是最新版本，无需下载".into());
+    }
+
+    let name = app_installer_name(version);
+    let asset = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == name && asset.size > 0)
+        .ok_or_else(|| format!("最新发行版未找到 Windows 安装包：{name}"))?;
+    let expected = app_asset_digest(asset)?;
+    let dir = temp_root.join(format!("app-update-{}", crate::id::new_id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建应用更新目录失败：{e}"))?;
+    let installer = dir.join(&name);
+    let client = http_client()?;
+    progress(AppUpdateProgress {
+        stage: "downloading".into(),
+        total: asset.size,
+        ..Default::default()
+    });
+    let result = download_verified(
+        &client,
+        &release.app_download_url(&asset.name),
+        &installer,
+        asset.size,
+        &expected,
+        &|update| {
+            progress(AppUpdateProgress {
+                stage: update.stage,
+                percent: update.percent,
+                downloaded: update.downloaded,
+                total: update.total,
+                error: update.error,
+            });
+        },
+    )
+    .await;
+    if let Err(error) = result {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(error);
+    }
+    Ok(AppUpdatePackage { dir, installer })
 }
 
 struct StagingDirectory(PathBuf);
@@ -330,6 +424,10 @@ impl Release {
 
     fn download_url(&self, name: &str) -> String {
         format!("{RELEASE_DOWNLOADS}/{}/{name}", self.tag_name)
+    }
+
+    fn app_download_url(&self, name: &str) -> String {
+        format!("{APP_RELEASE_DOWNLOADS}/{}/{name}", self.tag_name)
     }
 
     async fn expected_digest(
@@ -730,6 +828,47 @@ mod tests {
             assert_eq!(listed.update_available, expected);
         }
         assert!(app_release_check("0.1.0", Some("invalid")).is_err());
+    }
+
+    #[test]
+    fn app_installer_assets_require_the_exact_name_and_sha256() {
+        let digest = "daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804";
+        let asset = Asset {
+            name: app_installer_name("2.1.0"),
+            size: 123,
+            digest: Some(format!("sha256:{digest}")),
+        };
+        assert_eq!(app_installer_name("2.1.0"), "YuanYuanFRP-Setup-2.1.0.exe");
+        assert_eq!(app_asset_digest(&asset).unwrap(), parse_digest(digest).unwrap());
+        let release = Release {
+            tag_name: "v2.1.0".into(),
+            assets: Vec::new(),
+        };
+        assert_eq!(
+            release.app_download_url(&asset.name),
+            "https://github.com/paeardog/YuanYuanFRP/releases/download/v2.1.0/YuanYuanFRP-Setup-2.1.0.exe"
+        );
+        assert_eq!(
+            release.download_url("frpc.exe"),
+            "https://github.com/fatedier/frp/releases/download/v2.1.0/frpc.exe"
+        );
+        assert!(app_asset_digest(&Asset {
+            digest: None,
+            ..asset
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn app_update_cleanup_only_removes_its_own_directories() {
+        let root = StagingDirectory::new(&std::env::temp_dir()).unwrap();
+        let stale = root.0.join("app-update-stale");
+        let keep = root.0.join("keep");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::create_dir_all(&keep).unwrap();
+        cleanup_app_updates(&root.0);
+        assert!(!stale.exists());
+        assert!(keep.exists());
     }
 
     const DIGEST: &str = "daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804";

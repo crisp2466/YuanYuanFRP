@@ -208,6 +208,16 @@ pub struct DownloadProgress {
     pub error: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateProgress {
+    pub stage: String,
+    pub percent: u32,
+    pub downloaded: u64,
+    pub total: u64,
+    pub error: String,
+}
+
 pub const STATUS_STOPPED: &str = "stopped";
 pub const STATUS_RUNNING: &str = "running";
 pub const STATUS_ERROR: &str = "error";

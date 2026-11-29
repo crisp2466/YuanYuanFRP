@@ -242,9 +242,22 @@ export interface AppReleaseCheck {
   updateAvailable: boolean;
 }
 
+export interface AppUpdateProgress {
+  stage: string;
+  percent: number;
+  downloaded: number;
+  total: number;
+  error: string;
+}
+
 export async function checkAppUpdate(onLaunch = false): Promise<AppReleaseCheck> {
   if (isTauri) return invoke<AppReleaseCheck>("check_app_update", { onLaunch });
   return { latestVersion: null, updateAvailable: false };
+}
+
+export async function downloadAppUpdate(): Promise<void> {
+  if (isTauri) return invoke<void>("download_app_update");
+  throw new Error("浏览器预览不支持应用内更新");
 }
 
 export async function openAppReleases(): Promise<void> {
@@ -320,6 +333,10 @@ export function onProcessFailed(cb: (failure: ProcessFailure) => void): Promise<
 
 export function onUpdateProgress(cb: (progress: DownloadProgress) => void): Promise<Unsubscribe> {
   return subscribe<DownloadProgress>("update:progress", cb);
+}
+
+export function onAppUpdateProgress(cb: (progress: AppUpdateProgress) => void): Promise<Unsubscribe> {
+  return subscribe<AppUpdateProgress>("app-update:progress", cb);
 }
 
 // ---------------------------------------------------------------------------

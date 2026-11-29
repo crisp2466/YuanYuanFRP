@@ -187,6 +187,7 @@ pub fn run() {
             commands::update_settings,
             commands::check_for_update,
             commands::check_app_update,
+            commands::download_app_update,
             commands::open_app_releases,
             commands::install_update,
             commands::list_frpc_versions,

@@ -13,10 +13,10 @@ use crate::loghub::{LogHub, LogSource};
 use crate::runner::Runner;
 use crate::store::{validate_settings, Store};
 use crate::types::{
-    AppState, DownloadProgress, ProcessFailure, Profile, ProfileProcess, RuntimeInfo, Settings,
-    ValidationIssue, STATUS_ERROR, STATUS_STOPPED,
+    AppState, AppUpdateProgress, DownloadProgress, ProcessFailure, Profile, ProfileProcess,
+    RuntimeInfo, Settings, ValidationIssue, STATUS_ERROR, STATUS_STOPPED,
 };
-use crate::update::Updater;
+use crate::update::{cleanup_app_updates, download_app_update, Updater};
 use crate::validation::validate_profile;
 
 pub(crate) struct Operations {
@@ -88,10 +88,12 @@ pub struct App {
     pub logs: Arc<LogHub>,
     updater: Mutex<Updater>,
     runtime: Mutex<RuntimeInfo>,
+    app_update_active: Mutex<bool>,
 }
 
 impl App {
     pub fn new(config_dir: PathBuf, app_dir: &Path) -> Self {
+        cleanup_app_updates(&config_dir.join("temp"));
         let mut store = Store::load(config_dir);
         let logs = Arc::new(LogHub::new(1000));
         for warning in store.take_load_warnings() {
@@ -110,6 +112,7 @@ impl App {
             logs,
             updater: Mutex::new(updater),
             runtime: Mutex::new(RuntimeInfo::default()),
+            app_update_active: Mutex::new(false),
         }
     }
 
@@ -452,6 +455,91 @@ impl App {
         *self.runtime.lock().await = updater.installed_info().await;
         self.emit_state(app, &operation).await;
         Ok(self.snapshot_with(&operation).await.runtime)
+    }
+
+    pub async fn download_app_update(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
+        {
+            let mut active = self.app_update_active.lock().await;
+            if *active {
+                return Err("应用更新正在进行".into());
+            }
+            *active = true;
+        }
+        let result = self.run_app_update(app).await;
+        if let Err(error) = &result {
+            let _ = app.emit(
+                "app-update:progress",
+                AppUpdateProgress {
+                    stage: "error".into(),
+                    error: error.clone(),
+                    ..Default::default()
+                },
+            );
+            self.logs
+                .add_with_level("warning", &format!("下载应用更新失败：{error}"));
+            *self.app_update_active.lock().await = false;
+        }
+        result
+    }
+
+    async fn run_app_update(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
+        #[cfg(not(windows))]
+        {
+            let _ = app;
+            return Err("应用内更新仅支持 Windows".into());
+        }
+        #[cfg(windows)]
+        {
+            if self.operations.lock().await.closing {
+                return Err("应用正在退出".into());
+            }
+            let (temp_root, current_version) = {
+                let store = self.store.lock().await;
+                (store.dir().join("temp"), app.package_info().version.to_string())
+            };
+            let package = download_app_update(&current_version, &temp_root, |progress| {
+                let _ = app.emit("app-update:progress", progress);
+            })
+            .await?;
+            let _ = app.emit(
+                "app-update:progress",
+                AppUpdateProgress {
+                    stage: "launching".into(),
+                    percent: 100,
+                    ..Default::default()
+                },
+            );
+            let mut command = tokio::process::Command::new(&package.installer);
+            command.arg("/UPDATE").current_dir(&package.dir);
+            command.creation_flags(0x0800_0000);
+            let child = command.spawn().map_err(|error| {
+                let _ = std::fs::remove_dir_all(&package.dir);
+                format!("启动更新安装器失败：{error}")
+            })?;
+            let _ = app.emit(
+                "app-update:progress",
+                AppUpdateProgress {
+                    stage: "launched".into(),
+                    percent: 100,
+                    ..Default::default()
+                },
+            );
+            self.logs
+                .add_with_level("info", "应用更新安装包已下载并启动，准备退出当前程序");
+            drop(child);
+            let state = self.clone();
+            let exit_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if let Err(error) = state.shutdown(&exit_app).await {
+                    state
+                        .logs
+                        .add_with_level("error", &format!("更新前退出程序失败：{error}"));
+                    exit_app.exit(0);
+                }
+            });
+            Ok(())
+        }
     }
 
     pub async fn install(

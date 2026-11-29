@@ -81,8 +81,8 @@
 
 ### 桥接
 
-- 命令：`get_state`、`save_profile`、`delete_profile`、`duplicate_profile`、`activate_profile`、`start`、`stop`、`restart`、`get_logs`、`clear_logs`、`validate_profile`、`update_settings`、`check_for_update`、`install_update`、`hide_window`、`show_window`、`quit`、`open_config_file`。
-- 事件：`state:changed`（`AppState`）、`logs:batch`（`LogEntry[]`）、`update:progress`（`DownloadProgress`）。
+- 命令：`get_state`、`save_profile`、`delete_profile`、`duplicate_profile`、`activate_profile`、`start`、`stop`、`restart`、`get_logs`、`clear_logs`、`validate_profile`、`update_settings`、`check_for_update`、`install_update`、`check_app_update`、`download_app_update`、`open_app_releases`、`list_frpc_versions`、`cancel_update`、`hide_window`、`show_window`、`quit`、`open_config_file`。
+- 事件：`state:changed`（`AppState`）、`logs:batch`（`LogEntry[]`）、`update:progress`（`DownloadProgress`）、`app-update:progress`（`AppUpdateProgress`）。
 - 新增命令必须同时改 `commands.rs`、`lib.rs::generate_handler!`、`api.ts`，缺一不可。
 
 ---

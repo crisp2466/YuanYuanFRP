@@ -163,6 +163,14 @@ pub async fn check_app_update(
 }
 
 #[tauri::command]
+pub async fn download_app_update(
+    state: State<'_, Arc<App>>,
+    app: AppHandle,
+) -> Result<(), String> {
+    state.download_app_update(&app).await
+}
+
+#[tauri::command]
 pub async fn open_app_releases() -> Result<(), String> {
     let program = if cfg!(windows) {
         "explorer.exe"

@@ -146,6 +146,16 @@ const appUpdateMessage = computed(() => {
   if (!release.updateAvailable) return t("settings.noAppUpdate");
   return t("settings.appUpdateAvailable").replace("{version}", release.latestVersion);
 });
+const appUpdateStage = computed(() => state.appUpdateProgress?.stage ?? "");
+const appUpdateBusy = computed(() => ["downloading", "verifying", "launching"].includes(appUpdateStage.value));
+const appUpdateFinished = computed(() => appUpdateStage.value === "launched");
+const appUpdateProgressText = computed(() => {
+  if (appUpdateStage.value === "launched") return t("appUpdate.launched");
+  if (appUpdateStage.value === "downloading") return t("appUpdate.downloading");
+  if (appUpdateStage.value === "verifying") return t("appUpdate.verifying");
+  if (appUpdateStage.value === "launching") return t("appUpdate.launching");
+  return appUpdateMessage.value;
+});
 
 async function checkAppUpdate() {
   if (checkingAppUpdate.value) return;
@@ -389,12 +399,35 @@ async function openAppReleases() {
       <div class="settings-row app-update-row">
         <span class="settings-row-desc" role="status">{{ appUpdateMessage }}</span>
         <div class="about-actions">
+          <n-button
+            v-if="state.appRelease?.updateAvailable"
+            size="small"
+            type="primary"
+            :loading="state.busy"
+            :disabled="state.busy || appUpdateBusy || appUpdateFinished"
+            @click="store.downloadAppUpdate()"
+          >
+            {{ t("appUpdate.downloadInstall") }}
+          </n-button>
           <n-button v-if="state.appRelease?.latestVersion" size="small" @click="openAppReleases">
             {{ t("settings.viewAppReleases") }}
           </n-button>
           <n-button size="small" :loading="checkingAppUpdate" @click="checkAppUpdate">
             {{ t("settings.checkAppUpdate") }}
           </n-button>
+        </div>
+      </div>
+      <div v-if="state.appUpdateProgress" class="settings-row app-update-progress">
+        <div class="app-update-progress-copy">
+          <span class="settings-row-desc" role="status">{{ appUpdateProgressText }}</span>
+          <n-progress
+            v-if="appUpdateBusy"
+            type="line"
+            :percentage="state.appUpdateProgress.percent"
+            :show-indicator="false"
+            :height="6"
+          />
+          <div v-if="state.appUpdateProgress.error" class="download-error">{{ state.appUpdateProgress.error }}</div>
         </div>
       </div>
     </n-card>
@@ -447,6 +480,12 @@ async function openAppReleases() {
 .app-update-row {
   margin-top: 12px;
   gap: 12px;
+}
+
+.app-update-progress-copy {
+  display: grid;
+  gap: 8px;
+  width: 100%;
 }
 
 .download-progress-meta {

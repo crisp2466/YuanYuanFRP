@@ -86,6 +86,7 @@ const state = reactive({
   proxyProfileId: "",
   busy: false,
   download: null as api.DownloadProgress | null,
+  appUpdateProgress: null as api.AppUpdateProgress | null,
   appRelease: null as api.AppReleaseCheck | null,
   appUpdateVersion: "",
   legalAccepted,
@@ -277,6 +278,9 @@ async function init() {
     api.onProcessFailed(notifyProcessFailure),
     api.onUpdateProgress((progress) => {
       state.download = progress;
+    }),
+    api.onAppUpdateProgress((progress) => {
+      state.appUpdateProgress = progress;
     }),
   ]);
   for (const subscription of subscriptions) {
@@ -518,6 +522,9 @@ async function checkForUpdate() {
 }
 
 function checkAppUpdate(onLaunch = false): Promise<api.AppReleaseCheck> {
+  if (!["downloading", "verifying", "launching", "launched"].includes(state.appUpdateProgress?.stage ?? "")) {
+    state.appUpdateProgress = null;
+  }
   if (!pendingAppUpdateCheck) {
     pendingAppUpdateCheck = api.checkAppUpdate(onLaunch)
       .then((release) => {
@@ -542,6 +549,19 @@ async function checkAppUpdateOnLaunch() {
   } catch {
     // The native command records the error in Logs.
   }
+}
+
+async function downloadAppUpdate() {
+  await act(async () => {
+    state.appUpdateProgress = {
+      stage: "downloading",
+      percent: 0,
+      downloaded: 0,
+      total: 0,
+      error: "",
+    };
+    await api.downloadAppUpdate();
+  });
 }
 
 async function openAppUpdateReleases() {
@@ -651,6 +671,7 @@ export function useStore() {
     checkForUpdate,
     checkAppUpdate,
     checkAppUpdateOnLaunch,
+    downloadAppUpdate,
     openAppUpdateReleases,
     installUpdate,
     loadFrpcVersions,

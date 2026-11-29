@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { NButton, NConfigProvider, NMessageProvider, NModal, darkTheme } from "naive-ui";
+import { NButton, NConfigProvider, NMessageProvider, NModal, NProgress, darkTheme } from "naive-ui";
 import { FileCode } from "lucide-vue-next";
 import TitleBar from "./components/TitleBar.vue";
 import Sidebar from "./components/Sidebar.vue";
@@ -58,6 +58,28 @@ watch(() => state.loaded && state.legalAccepted && state.appState?.runtime.probe
 const canShowUpdateDialogs = computed(() => !state.legalOpen && !state.profileModalOpen && !state.proxyModalOpen);
 const showAppUpdate = computed(() => Boolean(state.appUpdateVersion)
   && canShowUpdateDialogs.value && !startupConsent.value);
+const appUpdateStage = computed(() => state.appUpdateProgress?.stage ?? "");
+const appUpdateBusy = computed(() => ["downloading", "verifying", "launching"].includes(appUpdateStage.value));
+const appUpdateFinished = computed(() => appUpdateStage.value === "launched");
+const appUpdatePercent = computed(() => state.appUpdateProgress?.percent ?? 0);
+const appUpdateText = computed(() => {
+  if (appUpdateStage.value === "launched") return t("appUpdate.launched");
+  if (appUpdateStage.value === "downloading") return t("appUpdate.downloading");
+  if (appUpdateStage.value === "verifying") return t("appUpdate.verifying");
+  if (appUpdateStage.value === "launching") return t("appUpdate.launching");
+  return t("settings.appUpdateAvailable").replace("{version}", state.appUpdateVersion);
+});
+const appUpdatePositiveText = computed(() => {
+  if (appUpdateFinished.value) return t("appUpdate.opened");
+  if (appUpdateBusy.value) return t("appUpdate.working");
+  return t("appUpdate.downloadInstall");
+});
+
+function handleAppUpdateClick() {
+  if (!state.busy && !appUpdateBusy.value && !appUpdateFinished.value) void store.downloadAppUpdate();
+  return false;
+}
+
 const askingAboutFrpc = computed(() => startupConsent.value === "autoInstallFrpc");
 const startupConsentTitle = computed(() => t(askingAboutFrpc.value ? "frpcConsent.title" : "appUpdate.checkTitle"));
 
@@ -171,12 +193,33 @@ const showPageTitle = computed(() => state.loaded && (state.view !== "profile" |
         aria-modal="true"
         :aria-label="t('appUpdate.title')"
         :title="t('appUpdate.title')"
-        :content="t('settings.appUpdateAvailable').replace('{version}', state.appUpdateVersion)"
-        :positive-text="t('settings.viewAppReleases')"
+        :positive-text="appUpdatePositiveText"
         :negative-text="t('appUpdate.later')"
-        @positive-click="store.openAppUpdateReleases"
-        @update:show="(show) => { if (!show) state.appUpdateVersion = '' }"
-      />
+        :positive-button-props="{ disabled: state.busy || appUpdateBusy || appUpdateFinished, loading: state.busy }"
+        :negative-button-props="{ disabled: state.busy }"
+        @positive-click="handleAppUpdateClick"
+        @update:show="(show) => { if (!show) state.appUpdateVersion = ''; }"
+      >
+        <div class="app-update-dialog-body">
+          <div>{{ appUpdateText }}</div>
+          <n-progress
+            v-if="appUpdateBusy"
+            type="line"
+            :percentage="appUpdatePercent"
+            :show-indicator="false"
+            :height="6"
+          />
+          <div v-if="state.appUpdateProgress?.error" class="download-error">{{ state.appUpdateProgress.error }}</div>
+        </div>
+      </n-modal>
     </n-message-provider>
   </n-config-provider>
 </template>
+
+<style scoped>
+.app-update-dialog-body {
+  display: grid;
+  gap: 12px;
+  line-height: 1.55;
+}
+</style>
