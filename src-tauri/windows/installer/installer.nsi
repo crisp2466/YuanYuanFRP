@@ -561,10 +561,6 @@ LangString YYCreateStartMenu ${LANG_SIMPCHINESE} "创建开始菜单快捷方式
 LangString YYCreateStartMenu ${LANG_ENGLISH} "Create a Start Menu shortcut"
 LangString YYDefenderExclusion ${LANG_SIMPCHINESE} "将安装目录与 frpc 目录添加到 Windows 安全中心排除项（添加时需要管理员确认）"
 LangString YYDefenderExclusion ${LANG_ENGLISH} "Add the install and frpc folders to Windows Security exclusions (asks for administrator approval)"
-LangString YYUninstallNeedAdmin ${LANG_SIMPCHINESE} "卸载为所有用户安装的版本需要管理员权限。"
-LangString YYUninstallNeedAdmin ${LANG_ENGLISH} "Removing an all-users installation requires administrator rights."
-LangString YYElevationDeclined ${LANG_SIMPCHINESE} "没有获得管理员权限，将只为当前用户安装。如需为所有用户安装，请重新选择并同意授权。"
-LangString YYElevationDeclined ${LANG_ENGLISH} "Administrator rights were not granted, so only this user will get the app. Choose all users again if you want it for everyone."
 
 ; ---------------------------------------------------------------------------
 ; Install mode page: per-user by default, elevation only when requested.
@@ -604,21 +600,12 @@ Function YYModePageLeave
   ${If} $YYAllUsers = 1
     !insertmacro YY_IS_ADMIN
     ${If} $1 = 0
-      ; UAC appears only now, after an explicit "all users" choice. Hide this
-      ; window first: ShellExecute waits for the consent prompt and would
-      ; otherwise leave a half-rendered page on screen.
+      ; Hand the install to an elevated instance and always exit: the error
+      ; flag is not reliable here (it can be set even when the elevated child
+      ; did start), and leaving this window around confuses the user.
       HideWindow
       ExecShell "runas" "$EXEPATH" "/AllUsers /YYELEVATED /LANG=$LANGUAGE"
-      ${IfNot} ${Errors}
-        Quit
-      ${EndIf}
-      BringToFront
-      ; Elevation was declined: say so instead of quietly changing the scope.
-      MessageBox MB_ICONINFORMATION "$(YYElevationDeclined)" /SD IDOK
-      StrCpy $YYAllUsers 0
-      !insertmacro YY_APPLY_CONTEXT
-      StrCpy $INSTDIR "${PLACEHOLDER_INSTALL_DIR}"
-      Call YYSetDefaultInstallDir
+      Quit
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -815,11 +802,7 @@ Function .onInit
       ${EndIf}
       HideWindow
       ExecShell "runas" "$EXEPATH" "$0"
-      ${IfNot} ${Errors}
-        Quit
-      ${EndIf}
-      BringToFront
-      Abort
+      Quit
     ${EndIf}
   ${EndIf}
 
@@ -1143,14 +1126,7 @@ Function un.onInit
       ${EndIf}
       HideWindow
       ExecShell "runas" "$EXEPATH" "$0"
-      ${IfNot} ${Errors}
-        Quit
-      ${EndIf}
-      BringToFront
-      ${IfNot} ${Silent}
-        MessageBox MB_ICONSTOP "$(YYUninstallNeedAdmin)"
-      ${EndIf}
-      Abort
+      Quit
     ${EndIf}
   ${EndIf}
 
