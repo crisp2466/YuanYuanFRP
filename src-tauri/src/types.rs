@@ -90,6 +90,8 @@ pub const FRPC_SOURCE_GHFAST: &str = "ghfast";
 pub struct Settings {
     pub language: String,
     pub theme: String,
+    pub theme_style: String,
+    pub theme_color: String,
     pub close_to_tray: bool,
     pub auto_start: bool,
     pub auto_connect: bool,
@@ -108,6 +110,8 @@ impl Default for Settings {
         Self {
             language: "zh-CN".into(),
             theme: "system".into(),
+            theme_style: "material".into(),
+            theme_color: "teal".into(),
             close_to_tray: true,
             auto_start: false,
             auto_connect: false,

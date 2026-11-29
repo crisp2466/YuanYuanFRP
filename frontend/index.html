@@ -11,12 +11,32 @@
       try {
         cachedTheme = localStorage.getItem("yy-theme");
       } catch (e) {}
-      document.documentElement.setAttribute(
-        "data-theme",
+      var resolved =
         cachedTheme === "light" || cachedTheme === "dark"
           ? cachedTheme
-          : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
-      );
+          : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", resolved);
+      document.documentElement.setAttribute("data-theme-style", "material");
+      var cachedTokens;
+      try {
+        cachedTokens = JSON.parse(localStorage.getItem("yy-material-tokens") || "null");
+      } catch (e) {}
+      if (cachedTokens && cachedTokens[resolved]) {
+        var tokens = cachedTokens[resolved];
+        document.documentElement.setAttribute(
+          "data-theme-style",
+          cachedTokens.style === "glass" || cachedTokens.style === "fluent"
+            ? cachedTokens.style
+            : "material"
+        );
+        for (var key in tokens) {
+          if (!Object.prototype.hasOwnProperty.call(tokens, key)) continue;
+          document.documentElement.style.setProperty(
+            "--yy-" + key.replace(/[A-Z]/g, function (letter) { return "-" + letter.toLowerCase(); }),
+            tokens[key]
+          );
+        }
+      }
     </script>
   </head>
   <body>

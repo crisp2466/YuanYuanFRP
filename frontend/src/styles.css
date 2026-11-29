@@ -1,23 +1,23 @@
 :root {
-  --yy-bg: #181b19;
-  --yy-bg-elevated: #212522;
-  --yy-bg-sunken: #151815;
-  --yy-sidebar: #1c201d;
-  --yy-border: #363d37;
-  --yy-border-strong: #535c54;
-  --yy-text: #eef0ea;
-  --yy-text-muted: #b3bbb1;
-  --yy-text-dim: #a0aa9f;
-  --yy-primary-rgb: 164 205 180;
+  --yy-bg: #0e1514;
+  --yy-bg-elevated: #1a2121;
+  --yy-bg-sunken: #090f0f;
+  --yy-sidebar: #161d1d;
+  --yy-border: #3f4948;
+  --yy-border-strong: #889392;
+  --yy-text: #dde4e3;
+  --yy-text-muted: #bec9c8;
+  --yy-text-dim: #889392;
+  --yy-primary-rgb: 128 213 212;
   --yy-primary: rgb(var(--yy-primary-rgb));
-  --yy-selection: #2e4034;
-  --yy-hover: #2a312b;
-  --yy-success: #99c4a8;
-  --yy-danger: #ed9e97;
-  --yy-warning: #dfb779;
+  --yy-selection: #324b4b;
+  --yy-hover: #252b2b;
+  --yy-success: #88d982;
+  --yy-danger: #ffb4ab;
+  --yy-warning: #ffb86e;
   --yy-radius: 11px;
   --yy-radius-sm: 7px;
-  --yy-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+  --yy-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
   --yy-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
   --yy-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
@@ -25,22 +25,22 @@
 }
 
 :root[data-theme="light"] {
-  --yy-bg: #f8f7f4;
+  --yy-bg: #f4fbfa;
   --yy-bg-elevated: #ffffff;
-  --yy-bg-sunken: #eeede9;
-  --yy-sidebar: #f0efeb;
-  --yy-border: #dcded6;
-  --yy-border-strong: #c6cbc2;
-  --yy-text: #222822;
-  --yy-text-muted: #545f55;
-  --yy-text-dim: #606b61;
-  --yy-primary-rgb: 39 95 72;
-  --yy-selection: #e0e9e0;
-  --yy-hover: #e7e9e2;
-  --yy-success: #286248;
-  --yy-danger: #a13c36;
-  --yy-warning: #805611;
-  --yy-shadow: 0 12px 32px rgba(33, 41, 35, 0.17);
+  --yy-bg-sunken: #e9efee;
+  --yy-sidebar: #eff5f4;
+  --yy-border: #bec9c8;
+  --yy-border-strong: #6f7979;
+  --yy-text: #161d1d;
+  --yy-text-muted: #3f4948;
+  --yy-text-dim: #6f7979;
+  --yy-primary-rgb: 0 106 106;
+  --yy-selection: #cce8e7;
+  --yy-hover: #e3e9e9;
+  --yy-success: #1b6d24;
+  --yy-danger: #ba1a1a;
+  --yy-warning: #8a5100;
+  --yy-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
   color-scheme: light;
 }
 
@@ -1135,6 +1135,83 @@ body.is-resizing-sidebar {
   .table-row {
     min-width: 490px;
   }
+}
+
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) body {
+  background-color: var(--yy-bg);
+  background-image:
+    radial-gradient(58% 72% at 6% -10%, var(--yy-ambient-a), transparent 62%),
+    radial-gradient(52% 66% at 104% 2%, var(--yy-ambient-b), transparent 58%),
+    radial-gradient(78% 86% at 52% 112%, var(--yy-ambient-c), transparent 64%);
+  background-attachment: fixed;
+}
+
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .sidebar,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .sidebar-titlebar,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .titlebar,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .connection-panel,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .profile-empty-card,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .install-panel,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .activity-list,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .table,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .logs-panel,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .settings-grid .settings-card,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .n-popover,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .n-dropdown-menu,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .n-base-select-menu,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .n-modal .n-card,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .n-dialog,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .n-message {
+  -webkit-backdrop-filter: blur(var(--yy-blur)) saturate(var(--yy-saturate));
+  backdrop-filter: blur(var(--yy-blur)) saturate(var(--yy-saturate));
+  box-shadow: inset 0 1px 0 var(--yy-glass-highlight), var(--yy-shadow);
+}
+
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .sidebar,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .sidebar-titlebar,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .titlebar {
+  box-shadow: inset 0 1px 0 var(--yy-glass-highlight);
+}
+
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .connection-panel,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .profile-empty-card,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .install-panel,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .activity-list,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .table,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .logs-panel,
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .settings-grid .settings-card {
+  background-image: linear-gradient(145deg, var(--yy-glass-sheen), transparent 46%);
+}
+
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) ::selection {
+  color: var(--yy-text);
+}
+
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .n-modal-mask {
+  -webkit-backdrop-filter: blur(var(--yy-mask-blur));
+  backdrop-filter: blur(var(--yy-mask-blur));
+}
+
+:root:is([data-theme-style="glass"], [data-theme-style="fluent"]) .titlebar {
+  border-bottom: 1px solid var(--yy-border);
+}
+
+:root[data-theme-style="fluent"] .nav-item[aria-current="page"] {
+  position: relative;
+  color: var(--yy-text);
+  font-weight: 600;
+}
+
+:root[data-theme-style="fluent"] .nav-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 3px;
+  top: 50%;
+  width: 3px;
+  height: 16px;
+  border-radius: 3px;
+  background: var(--yy-primary);
+  transform: translateY(-50%);
 }
 
 @media (prefers-reduced-motion: reduce) {

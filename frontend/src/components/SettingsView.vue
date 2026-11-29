@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { ref, watch, computed, onMounted } from "vue";
 import { NCard, NSwitch, NButton, NProgress, NModal } from "naive-ui";
-import { RefreshCw, Download } from "lucide-vue-next";
+import { RefreshCw, Download, Check } from "lucide-vue-next";
 import { getVersion } from "@tauri-apps/api/app";
 import { useStore } from "../store";
 import { t } from "../i18n";
+import { DEFAULT_THEME_COLOR, DEFAULT_THEME_STYLE } from "../theme";
+import { MATERIAL_PALETTES, THEME_COLORS } from "../material-data";
 import * as api from "../api";
 
 const store = useStore();
@@ -45,11 +47,21 @@ watch(
 );
 
 const selectedTheme = computed(() => state.themeOverride ?? state.appState?.settings.theme ?? "dark");
+const selectedThemeStyle = computed(() => state.themeStyleOverride ?? state.appState?.settings.themeStyle ?? DEFAULT_THEME_STYLE);
+const selectedThemeColor = computed(() => state.themeColorOverride ?? state.appState?.settings.themeColor ?? DEFAULT_THEME_COLOR);
+const paletteOptions = computed(() => {
+  const mode = state.resolvedTheme === "dark" ? "dark" : "light";
+  return THEME_COLORS.map((value) => {
+    const roles = MATERIAL_PALETTES[value][mode];
+    return { value, label: t(`settings.color.${value}`), color: roles.primary, onColor: roles.onPrimary };
+  });
+});
 const hasChanges = computed(() => {
   const draft = form.value;
   const saved = state.appState?.settings;
+  const autoSaved: (keyof api.Settings)[] = ["theme", "themeStyle", "themeColor"];
   return !!draft && !!saved && (Object.keys(draft) as (keyof api.Settings)[])
-    .some((key) => key !== "theme" && draft[key] !== saved[key]);
+    .some((key) => !autoSaved.includes(key) && draft[key] !== saved[key]);
 });
 const themeOptions = computed(() => [
   { label: t("settings.theme.system"), value: "system" },
@@ -171,6 +183,35 @@ async function openAppReleases() {
           @change="store.setTheme(($event.target as HTMLSelectElement).value)">
           <option v-for="option in themeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
+      </div>
+      <div class="settings-row">
+        <label class="settings-row-label" for="settings-theme-style">{{ t("settings.themeStyle") }}</label>
+        <select id="settings-theme-style" :value="selectedThemeStyle" class="field-select settings-control"
+          @change="store.setThemeStyle(($event.target as HTMLSelectElement).value)">
+          <option value="material">{{ t("settings.themeStyle.material") }}</option>
+          <option value="glass">{{ t("settings.themeStyle.glass") }}</option>
+          <option value="fluent">{{ t("settings.themeStyle.fluent") }}</option>
+        </select>
+      </div>
+      <div class="settings-row">
+        <div class="settings-row-label">{{ t("settings.themeColor") }}</div>
+        <div class="palette-picker" role="radiogroup" :aria-label="t('settings.themeColor')">
+          <button
+            v-for="option in paletteOptions"
+            :key="option.value"
+            type="button"
+            class="palette-swatch"
+            :class="{ active: option.value === selectedThemeColor }"
+            :style="{ background: option.color, color: option.onColor, '--swatch': option.color }"
+            role="radio"
+            :aria-checked="option.value === selectedThemeColor"
+            :aria-label="option.label"
+            :title="option.label"
+            @click="store.setThemeColor(option.value)"
+          >
+            <Check v-if="option.value === selectedThemeColor" :size="13" :stroke-width="3" />
+          </button>
+        </div>
       </div>
       <div class="settings-row">
         <label class="settings-row-label" for="settings-language">{{ t("settings.language") }}</label>
@@ -375,6 +416,32 @@ async function openAppReleases() {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.palette-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.palette-swatch {
+  display: grid;
+  width: 23px;
+  height: 23px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: box-shadow 140ms ease, transform 140ms ease;
+}
+
+.palette-swatch:hover {
+  transform: scale(1.08);
+}
+
+.palette-swatch.active {
+  box-shadow: 0 0 0 2px var(--yy-bg-elevated), 0 0 0 4px var(--swatch);
 }
 
 .app-update-row {

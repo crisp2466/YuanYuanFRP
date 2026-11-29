@@ -33,6 +33,8 @@ export interface Profile {
 export interface Settings {
   language: string;
   theme: string;
+  themeStyle: string;
+  themeColor: string;
   closeToTray: boolean;
   autoStart: boolean;
   autoConnect: boolean;
@@ -387,6 +389,8 @@ const mockStateValue: AppState = {
   settings: {
     language: "zh-CN",
     theme: "system",
+    themeStyle: "material",
+    themeColor: "teal",
     closeToTray: true,
     autoStart: false,
     autoConnect: false,

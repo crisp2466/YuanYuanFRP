@@ -16,6 +16,9 @@ const SETTINGS_FILE: &str = "settings.json";
 const ACTIVE_FILE: &str = "active.json";
 const LANGUAGES: &[&str] = &["zh-CN", "en"];
 const THEMES: &[&str] = &["system", "dark", "light"];
+const THEME_STYLES: &[&str] = &["material", "glass", "fluent"];
+const THEME_COLORS: &[&str] = &["violet", "blue", "teal", "green", "orange", "pink"];
+const DEFAULT_THEME_COLOR: &str = "teal";
 const FRPC_SOURCES: &[&str] = &[FRPC_SOURCE_GHPROXY, FRPC_SOURCE_GHFAST, FRPC_SOURCE_GITHUB];
 
 pub struct Store {
@@ -319,6 +322,8 @@ pub fn validate_settings(settings: &Settings) -> Result<(), String> {
     for (value, options, label) in [
         (&settings.language, LANGUAGES, "界面语言"),
         (&settings.theme, THEMES, "主题"),
+        (&settings.theme_style, THEME_STYLES, "主题风格"),
+        (&settings.theme_color, THEME_COLORS, "主题配色"),
         (&settings.frpc_source, FRPC_SOURCES, "frpc 下载源"),
     ] {
         let value = value.trim();
@@ -336,6 +341,7 @@ fn normalize_settings(settings: &mut Settings) {
     for (value, options) in [
         (&mut settings.language, LANGUAGES),
         (&mut settings.theme, THEMES),
+        (&mut settings.theme_style, THEME_STYLES),
         (&mut settings.frpc_source, FRPC_SOURCES),
     ] {
         let trimmed = value.trim();
@@ -345,6 +351,12 @@ fn normalize_settings(settings: &mut Settings) {
             options[0].to_string()
         };
     }
+    let color = settings.theme_color.trim().to_string();
+    settings.theme_color = if THEME_COLORS.contains(&color.as_str()) {
+        color
+    } else {
+        DEFAULT_THEME_COLOR.to_string()
+    };
 }
 
 fn read_store_file<T: serde::de::DeserializeOwned>(

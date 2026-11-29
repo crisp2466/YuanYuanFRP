@@ -102,9 +102,9 @@ onUnmounted(() => {
 }
 .titlebar-mark {
   flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   object-fit: contain;
   pointer-events: none;
 }

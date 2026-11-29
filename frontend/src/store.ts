@@ -3,6 +3,7 @@ import { createDiscreteApi, darkTheme } from "naive-ui";
 import * as api from "./api";
 import { setLanguage, t } from "./i18n";
 import { LEGAL_VERSION, type LegalTab } from "./legal";
+import { applyTokens, cacheTokens, DEFAULT_THEME_COLOR, DEFAULT_THEME_STYLE, naiveOverrides, readCachedTokens, resolveTokens, type ThemeTokens } from "./theme";
 
 /** Surfaces backend errors instead of letting them vanish as unhandled rejections. */
 function fail(err: unknown) {
@@ -65,8 +66,11 @@ const state = reactive({
   appState: null as api.AppState | null,
   /** 实际生效的主题，CSS 变量与 naive-ui 共同读取，避免两者不同步 */
   resolvedTheme: readCachedTheme(),
+  tokens: readCachedTokens(readCachedTheme() === "dark") as ThemeTokens,
   /** 设置页切换主题时的即时预览值，持久化完成后清空 */
   themeOverride: null as string | null,
+  themeStyleOverride: null as string | null,
+  themeColorOverride: null as string | null,
   logs: [] as api.LogEntry[],
   logsPaused: false,
   logsClearing: false,
@@ -93,16 +97,7 @@ const state = reactive({
 const { message } = createDiscreteApi(["message"], {
   configProviderProps: computed(() => ({
     theme: state.resolvedTheme === "dark" ? darkTheme : null,
-    themeOverrides: {
-      common: {
-        fontFamily: "var(--yy-font)",
-        borderRadius: "var(--yy-radius-sm)",
-        popoverColor: "var(--yy-bg-elevated)",
-        textColor2: "var(--yy-text)",
-        errorColor: "var(--yy-danger)",
-        boxShadow2: "var(--yy-shadow)",
-      },
-    },
+    themeOverrides: naiveOverrides(state.tokens),
   })),
 });
 
@@ -120,12 +115,30 @@ function resolveTheme(theme: string): "dark" | "light" {
   return theme === "light" ? "light" : "dark";
 }
 
-/** 单一真源：同时更新 CSS 变量（data-theme）与 naive-ui 使用的 resolvedTheme。 */
+function appearanceValue(key: "theme" | "themeStyle" | "themeColor"): string {
+  const overrides = {
+    theme: state.themeOverride,
+    themeStyle: state.themeStyleOverride,
+    themeColor: state.themeColorOverride,
+  };
+  const fallback = { theme: "system", themeStyle: DEFAULT_THEME_STYLE, themeColor: DEFAULT_THEME_COLOR };
+  return overrides[key] ?? state.appState?.settings[key] ?? fallback[key];
+}
+
+/** 单一真源：同时更新 CSS 变量（data-theme / 内联 token）与 naive-ui 使用的 resolvedTheme。 */
 function applyTheme() {
-  const theme = state.themeOverride ?? state.appState?.settings.theme ?? "system";
+  const theme = appearanceValue("theme");
+  const style = appearanceValue("themeStyle");
+  const color = appearanceValue("themeColor");
   const resolved = resolveTheme(theme);
-  document.documentElement.setAttribute("data-theme", resolved);
+  const root = document.documentElement;
+  const styleAttr = style === "glass" || style === "fluent" ? style : "material";
+  root.setAttribute("data-theme", resolved);
+  root.setAttribute("data-theme-style", styleAttr);
   state.resolvedTheme = resolved;
+  state.tokens = resolveTokens(style, color, resolved === "dark");
+  applyTokens(state.tokens);
+  cacheTokens(style, color);
   try {
     localStorage.setItem("yy-theme", theme);
   } catch {
@@ -137,15 +150,22 @@ function applyTheme() {
  * 主题属于「选了就该立刻看到」的设置：立即完整切换预览，并自动写入磁盘，
  * 不需要用户再点「保存」；其他设置仍走 updateSettings。
  */
-async function setTheme(theme: string) {
+async function setAppearance(patch: { theme?: string; themeStyle?: string; themeColor?: string }) {
   if (!state.appState) return;
   const request = ++themeRequest;
-  state.themeOverride = theme;
+  if (patch.theme !== undefined) state.themeOverride = patch.theme;
+  if (patch.themeStyle !== undefined) state.themeStyleOverride = patch.themeStyle;
+  if (patch.themeColor !== undefined) state.themeColorOverride = patch.themeColor;
   applyTheme();
   try {
     await writeSettings(async () => {
       if (request !== themeRequest || !state.appState) return;
-      await api.updateSettings({ ...state.appState.settings, theme });
+      await api.updateSettings({
+        ...state.appState.settings,
+        theme: appearanceValue("theme"),
+        themeStyle: appearanceValue("themeStyle"),
+        themeColor: appearanceValue("themeColor"),
+      });
       await refresh();
     });
   } catch (err) {
@@ -154,9 +174,23 @@ async function setTheme(theme: string) {
   } finally {
     if (request === themeRequest) {
       state.themeOverride = null;
+      state.themeStyleOverride = null;
+      state.themeColorOverride = null;
       applyTheme();
     }
   }
+}
+
+function setTheme(theme: string) {
+  return setAppearance({ theme });
+}
+
+function setThemeStyle(themeStyle: string) {
+  return setAppearance({ themeStyle });
+}
+
+function setThemeColor(themeColor: string) {
+  return setAppearance({ themeColor });
 }
 
 function writeSettings(write: () => Promise<void>) {
@@ -464,8 +498,12 @@ async function updateSettings(settings: api.Settings) {
   await act(async () => {
     await writeSettings(async () => {
       try {
-        const theme = state.themeOverride ?? state.appState?.settings.theme ?? draft.theme;
-        await api.updateSettings({ ...draft, theme });
+        await api.updateSettings({
+          ...draft,
+          theme: appearanceValue("theme"),
+          themeStyle: appearanceValue("themeStyle"),
+          themeColor: appearanceValue("themeColor"),
+        });
       } finally {
         await refresh();
       }
@@ -607,6 +645,8 @@ export function useStore() {
     deleteProxy,
     toggleProxy,
     setTheme,
+    setThemeStyle,
+    setThemeColor,
     updateSettings,
     checkForUpdate,
     checkAppUpdate,
