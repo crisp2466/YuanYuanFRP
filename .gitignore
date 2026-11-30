@@ -38,3 +38,6 @@ temp/
 .go-releases.json
 .task/
 frontend/dist/
+
+promo/
+video-output/
